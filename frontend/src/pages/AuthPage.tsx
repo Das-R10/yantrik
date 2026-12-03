@@ -10,6 +10,7 @@ import {
   resendConfirmationEmail,
   onAuthStateChange,
   getAccessToken,
+  isSupabaseConfigured,
   supabase,
 } from '../lib/supabase'
 import { EtheralShadow } from '../components/ui/etheral-shadow'
@@ -136,6 +137,15 @@ export default function AuthPage() {
           return
         }
 
+        // Local auth fallback when Supabase is not configured
+        if (!isSupabaseConfigured) {
+          const { data } = await api.post('/auth/signup', { email, username, password })
+          setAuth(data.user, data.token)
+          navigate('/dashboard')
+          setLoading(false)
+          return
+        }
+
         // Sign up with Supabase (sends confirmation email)
         const { data, error: signUpError } = await signUpWithEmail(email, password, username)
 
@@ -168,6 +178,15 @@ export default function AuthPage() {
           setLoading(false)
         }
       } else if (mode === 'login') {
+        // Local auth fallback when Supabase is not configured
+        if (!isSupabaseConfigured) {
+          const { data } = await api.post('/auth/login', { email, password })
+          setAuth(data.user, data.token)
+          navigate('/dashboard')
+          setLoading(false)
+          return
+        }
+
         // Sign in with Supabase
         const { data, error: signInError } = await signInWithEmail(email, password)
 
@@ -211,7 +230,7 @@ export default function AuthPage() {
           return
         }
 
-        const { error: updateError } = await supabase.auth.updateUser({
+        const { error: updateError } = await supabase!.auth.updateUser({
           password: password
         })
 
@@ -225,7 +244,7 @@ export default function AuthPage() {
         }
       }
     } catch (err: any) {
-      setError(err.message || 'Something went wrong')
+      setError(err.response?.data?.detail || err.message || 'Something went wrong')
     } finally {
       setLoading(false)
     }
@@ -373,7 +392,7 @@ export default function AuthPage() {
           </p>
 
           <div style={S.stats}>
-            {[['Free forever', 'Groq models'], ['₹25/mo', 'GPT-4o, Claude, Gemini'], ['Open source', 'MIT licensed']].map(([v, l]) => (
+            {[['Autonomous', 'Tool-calling agent'], ['BYOK + Ollama', 'Groq, OpenAI, Claude, Gemini'], ['Full-stack IDE', 'Web + Electron PTY']].map(([v, l]) => (
               <div key={v} style={S.stat}>
                 <div style={S.statVal}>{v}</div>
                 <div style={S.statLabel}>{l}</div>
@@ -474,7 +493,7 @@ export default function AuthPage() {
                     onChange={e => setConfirmPassword(e.target.value)} required minLength={6} />
                 </div>
               )}
-              {mode === 'login' && (
+              {mode === 'login' && isSupabaseConfigured && (
                 <button type="button" onClick={() => setShowForgot(true)}
                   style={{ fontSize: 11, color: 'var(--teal)', background: 'none', border: 'none', cursor: 'pointer', textAlign: 'right', fontFamily: 'var(--mono)', padding: 0, opacity: 0.8, transition: 'opacity 0.15s' }}
                   onMouseEnter={e => (e.currentTarget as HTMLElement).style.opacity = '1'}
@@ -522,9 +541,9 @@ export default function AuthPage() {
             {/* Trust badges */}
             <div style={S.trust}>
               {[
-                [<Shield size={11} key="s" />, 'AES-256 encrypted'],
-                [<Sparkles size={11} key="z" />, 'Free tier forever'],
-                [<CreditCard size={11} key="c" />, 'No credit card'],
+                [<Shield size={11} key="s" />, 'Fernet encrypted keys'],
+                [<Sparkles size={11} key="z" />, 'Autonomous @agent'],
+                [<CreditCard size={11} key="c" />, 'Self-hosted ready'],
               ].map(([icon, text], i) => (
                 <div key={i} style={S.trustItem}>{icon}<span>{text as string}</span></div>
               ))}

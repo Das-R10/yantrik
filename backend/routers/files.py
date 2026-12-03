@@ -53,14 +53,9 @@ async def _check_file_limits(project_id: str, user_id: str, content: str, db):
     file_count = row["c"] if row else 0
 
     if file_count >= limits["max_files"]:
-        upgrade_msg = ""
-        if tier == "free":
-            upgrade_msg = " Upgrade to BYOK (₹25/mo) for up to 50 files."
-        elif tier == "byok":
-            upgrade_msg = " Upgrade to Ollama plan (₹35/mo) for up to 100 files."
         raise HTTPException(
             status_code=400,
-            detail=f"File limit reached ({limits['max_files']} files on {tier} plan).{upgrade_msg}"
+            detail=f"File limit reached ({limits['max_files']} files on {tier} plan)."
         )
 
     # Check file size
@@ -94,6 +89,29 @@ class UpdateFileRequest(BaseModel):
     message: str = "Manual save"
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _sanitize_rel_path(raw: str) -> str:
+    """Normalize and validate a relative workspace path, rejecting traversal or absolute paths."""
+    import posixpath
+    if not raw or "\x00" in raw:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    normalized = raw.strip().replace("\\", "/")
+    if normalized.startswith("/") or (len(normalized) >= 2 and normalized[1] == ":"):
+        raise HTTPException(status_code=400, detail="Absolute paths are not allowed")
+    clean = posixpath.normpath(normalized).lstrip("/")
+    parts = clean.split("/")
+    if not clean or clean == "." or any(p in ("", ".", "..") for p in parts) or len(clean) > 300:
+        raise HTTPException(status_code=400, detail="Invalid path or path traversal rejected")
+    return clean
+
+
+def _build_sandboxed_env() -> dict[str, str]:
+    """Return a minimal subprocess environment stripped of backend secrets."""
+    safe_keys = ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "HOME", "USERPROFILE", "LANG", "LC_ALL")
+    env = {k: _os.environ[k] for k in safe_keys if k in _os.environ}
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
 
 def _detect_language(filename: str) -> str:
     ext_map = {
@@ -158,7 +176,7 @@ async def get_live_models(current=Depends(get_current_user), db=Depends(get_db))
     """
     import os
     import httpx
-    from core.models import MODEL_DISPLAY
+    from core.models import MODEL_DISPLAY, is_groq_chat_model, groq_model_sort_key
     from core.encryption import decrypt
 
     user_id = current["sub"]
@@ -189,8 +207,11 @@ async def get_live_models(current=Depends(get_current_user), db=Depends(get_db))
                     headers={"Authorization": f"Bearer {groq_key}"}
                 )
                 if r.status_code == 200:
-                    for m in r.json().get("data", []):
-                        mid = m["id"]
+                    chat_ids = sorted(
+                        (m["id"] for m in r.json().get("data", []) if is_groq_chat_model(m["id"])),
+                        key=groq_model_sort_key,
+                    )
+                    for mid in chat_ids:
                         info = MODEL_DISPLAY.get(mid)
                         available_models.append({
                             "id": mid,
@@ -302,9 +323,7 @@ async def create_folder(project_id: str, body: CreateFolderBody,
     """
     import posixpath
     await _assert_member(project_id, current["sub"], db)
-    folder = body.folder_path.strip().replace("\\", "/").strip("/")
-    if not folder:
-        raise HTTPException(status_code=400, detail="Folder path required")
+    folder = _sanitize_rel_path(body.folder_path.strip().rstrip("/\\"))
     placeholder = posixpath.join(folder, ".gitkeep")
     file_id = str(uuid.uuid4())
     async with db.execute(
@@ -328,16 +347,17 @@ class RenameBody(BaseModel):
 @router.patch("/{project_id}/files/{file_id}/rename")
 async def rename_file(project_id: str, file_id: str, body: RenameBody,
                       current=Depends(get_current_user), db=Depends(get_db)):
-    import posixpath
     await _assert_member(project_id, current["sub"], db)
-    new_name = body.new_filename.strip().replace("\\", "/").lstrip("/")
-    new_name = posixpath.normpath(new_name).lstrip("/")
+    new_name = _sanitize_rel_path(body.new_filename)
     now = datetime.utcnow().isoformat()
-    await db.execute(
-        "UPDATE workspace_files SET filename=?, updated_at=? WHERE id=? AND project_id=?",
-        (new_name, now, file_id, project_id)
-    )
-    await db.commit()
+    try:
+        await db.execute(
+            "UPDATE workspace_files SET filename=?, updated_at=? WHERE id=? AND project_id=?",
+            (new_name, now, file_id, project_id)
+        )
+        await db.commit()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Target filename already exists")
     return {"ok": True, "filename": new_name}
 
 # ── File CRUD ─────────────────────────────────────────────────────────────────
@@ -378,16 +398,8 @@ async def get_file(project_id: str, file_id: str, current=Depends(get_current_us
 async def create_file(project_id: str, body: CreateFileRequest, current=Depends(get_current_user), db=Depends(get_db)):
     await _assert_member(project_id, current["sub"], db)
 
-    # Validate filename
-    if not body.filename.strip():
-        raise HTTPException(status_code=400, detail="Filename cannot be empty")
-    # Normalize: replace backslashes, strip leading slash, collapse double slashes
-    import posixpath
-    clean = body.filename.strip().replace("\\", "/").lstrip("/")
-    clean = posixpath.normpath(clean).lstrip("/")  # removes ../  traversal
-    if not clean or len(clean) > 300:
-        raise HTTPException(status_code=400, detail="Invalid filename")
-    body.filename = clean
+    # Validate & sanitize filename (prevents path traversal)
+    body.filename = _sanitize_rel_path(body.filename)
 
     # Check tier limits
     await _check_file_limits(project_id, current["sub"], body.content, db)
@@ -521,15 +533,27 @@ async def accept_diff(project_id: str, diff_id: str, current=Depends(get_current
         await db.execute("UPDATE workspace_files SET content=?, updated_at=? WHERE id=?", (diff["new_content"], now, diff["file_id"]))
         file_id = diff["file_id"]
     else:
-        # New file from agent — also check limits
-        await _check_file_limits(project_id, current["sub"], diff["new_content"], db)
-        file_id = str(uuid.uuid4())
-        lang    = _detect_language(diff["filename"])
-        await db.execute(
-            "INSERT INTO workspace_files (id, project_id, filename, content, language, created_by) VALUES (?,?,?,?,?,?)",
-            (file_id, project_id, diff["filename"], diff["new_content"], lang, "agent")
-        )
-        await _save_version(file_id, project_id, diff["new_content"], "agent", "Created by agent", db)
+        clean_name = _sanitize_rel_path(diff["filename"])
+        async with db.execute(
+            "SELECT id, content FROM workspace_files WHERE project_id=? AND filename=?",
+            (project_id, clean_name)
+        ) as cur:
+            existing_file = await cur.fetchone()
+        if existing_file:
+            await _check_size_only(current["sub"], diff["new_content"], db)
+            await _save_version(existing_file["id"], project_id, existing_file["content"], "agent", f"Before: {clean_name}", db)
+            await db.execute("UPDATE workspace_files SET content=?, updated_at=? WHERE id=?", (diff["new_content"], now, existing_file["id"]))
+            file_id = existing_file["id"]
+        else:
+            # New file from agent — also check limits
+            await _check_file_limits(project_id, current["sub"], diff["new_content"], db)
+            file_id = str(uuid.uuid4())
+            lang    = _detect_language(clean_name)
+            await db.execute(
+                "INSERT INTO workspace_files (id, project_id, filename, content, language, created_by) VALUES (?,?,?,?,?,?)",
+                (file_id, project_id, clean_name, diff["new_content"], lang, "agent")
+            )
+            await _save_version(file_id, project_id, diff["new_content"], "agent", "Created by agent", db)
 
     await db.execute("UPDATE pending_diffs SET status='accepted', resolved_at=? WHERE id=?", (now, diff_id))
     await db.commit()
@@ -538,13 +562,57 @@ async def accept_diff(project_id: str, diff_id: str, current=Depends(get_current
 @router.post("/{project_id}/diffs/{diff_id}/reject")
 async def reject_diff(project_id: str, diff_id: str, current=Depends(get_current_user), db=Depends(get_db)):
     await _assert_member(project_id, current["sub"], db)
+    async with db.execute(
+        "SELECT * FROM pending_diffs WHERE id=? AND project_id=? AND status='pending'",
+        (diff_id, project_id),
+    ) as cur:
+        diff = await cur.fetchone()
+    if not diff:
+        raise HTTPException(status_code=404, detail="Pending diff not found")
+
+    diff = dict(diff)
     now = datetime.utcnow().isoformat()
+    reverted = False
+    restored_content = diff["old_content"]
+
+    if diff.get("applied_live"):
+        reverted = True
+        if diff["old_content"]:
+            if diff["file_id"]:
+                async with db.execute(
+                    "SELECT content FROM workspace_files WHERE id=? AND project_id=?",
+                    (diff["file_id"], project_id),
+                ) as cur:
+                    cur_row = await cur.fetchone()
+                if cur_row:
+                    await _save_version(
+                        diff["file_id"], project_id, cur_row["content"],
+                        current["sub"], f"Reverted diff: {diff['filename']}", db,
+                    )
+                await db.execute(
+                    "UPDATE workspace_files SET content=?, updated_at=? WHERE id=? AND project_id=?",
+                    (diff["old_content"], now, diff["file_id"], project_id),
+                )
+        else:
+            # Newly created file — delete workspace file on reject
+            if diff["file_id"]:
+                await db.execute(
+                    "DELETE FROM workspace_files WHERE id=? AND project_id=?",
+                    (diff["file_id"], project_id),
+                )
+
     await db.execute(
         "UPDATE pending_diffs SET status='rejected', resolved_at=? WHERE id=? AND project_id=?",
         (now, diff_id, project_id)
     )
     await db.commit()
-    return {"ok": True}
+    return {
+        "ok": True,
+        "reverted": reverted,
+        "filename": diff["filename"],
+        "file_id": diff["file_id"],
+        "content": restored_content,
+    }
 
 # ── Project download (ZIP) ────────────────────────────────────────────────────
 
@@ -580,11 +648,87 @@ async def download_project(project_id: str, current=Depends(get_current_user), d
 async def list_jobs(project_id: str, current=Depends(get_current_user), db=Depends(get_db)):
     await _assert_member(project_id, current["sub"], db)
     async with db.execute(
-        "SELECT id, triggered_by, instruction, model, status, created_at, completed_at FROM agent_jobs WHERE project_id=? ORDER BY created_at DESC LIMIT 30",
+        """SELECT id, triggered_by, instruction, model, mode, status,
+                  plan_json, results_json, state_json, error_message, cancelled,
+                  created_at, completed_at
+           FROM agent_jobs WHERE project_id=? ORDER BY created_at DESC LIMIT 30""",
         (project_id,)
     ) as cur:
         rows = await cur.fetchall()
     return [dict(r) for r in rows]
+
+
+class ApprovalResolveRequest(BaseModel):
+    approved: bool
+
+
+@router.post("/{project_id}/jobs/{job_id}/cancel")
+async def cancel_agent_job(project_id: str, job_id: str, current=Depends(get_current_user), db=Depends(get_db)):
+    await _assert_member(project_id, current["sub"], db)
+    async with db.execute(
+        "SELECT id, status FROM agent_jobs WHERE id=? AND project_id=?",
+        (job_id, project_id),
+    ) as cur:
+        job = await cur.fetchone()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    from routers.chat import runtime_registry, manager
+    runtime_registry.cancel_job(job_id, project_id)
+    now = datetime.utcnow().isoformat()
+    await db.execute(
+        "UPDATE agent_jobs SET status='cancelled', cancelled=1, completed_at=? WHERE id=? AND project_id=?",
+        (now, job_id, project_id),
+    )
+    await db.commit()
+    await manager.broadcast_all(project_id, {
+        "type": "task_failed",
+        "job_id": job_id,
+        "reason": "Task cancelled by user",
+        "cancelled": True,
+        "timestamp": now,
+    })
+    return {"ok": True, "job_id": job_id, "status": "cancelled"}
+
+
+@router.get("/{project_id}/approvals")
+async def list_approvals(project_id: str, current=Depends(get_current_user), db=Depends(get_db)):
+    await _assert_member(project_id, current["sub"], db)
+    async with db.execute(
+        """SELECT id, job_id, action_type, tool_name, arguments_json, reason, risk_level, status, created_at
+           FROM agent_approvals WHERE project_id=? AND status='pending' ORDER BY created_at ASC""",
+        (project_id,),
+    ) as cur:
+        rows = await cur.fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.post("/{project_id}/approvals/{approval_id}/resolve")
+async def resolve_approval(
+    project_id: str,
+    approval_id: str,
+    body: ApprovalResolveRequest,
+    current=Depends(get_current_user),
+    db=Depends(get_db),
+):
+    await _assert_member(project_id, current["sub"], db)
+    async with db.execute(
+        "SELECT id, status FROM agent_approvals WHERE id=? AND project_id=?",
+        (approval_id, project_id),
+    ) as cur:
+        row = await cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Approval request not found")
+
+    from routers.chat import runtime_registry
+    resolved_live = runtime_registry.resolve_approval(approval_id, body.approved)
+    new_status = "approved" if body.approved else "rejected"
+    await db.execute(
+        "UPDATE agent_approvals SET status=?, resolved_at=? WHERE id=? AND project_id=?",
+        (new_status, datetime.utcnow().isoformat(), approval_id, project_id),
+    )
+    await db.commit()
+    return {"ok": True, "approval_id": approval_id, "status": new_status, "resolved_live": resolved_live}
 
 # ── Run file ──────────────────────────────────────────────────────────────────
 
@@ -633,40 +777,65 @@ async def run_file(project_id: str, file_id: str, current=Depends(get_current_us
         }
 
     try:
-        with tempfile.NamedTemporaryFile(mode="w", suffix=suffix, delete=False, encoding="utf-8") as f:
-            f.write(content)
-            tmp_path = f.name
+        with tempfile.TemporaryDirectory(prefix="yantrik_run_") as tmp_dir:
+            # Materialize project files safely so multi-file imports work in an isolated dir
+            async with db.execute(
+                "SELECT filename, content FROM workspace_files WHERE project_id=?",
+                (project_id,)
+            ) as cur:
+                all_files = await cur.fetchall()
+            for f_row in all_files:
+                try:
+                    rel = _sanitize_rel_path(f_row["filename"])
+                except HTTPException:
+                    continue
+                abs_p = _os.path.abspath(_os.path.join(tmp_dir, rel))
+                if abs_p.startswith(_os.path.abspath(tmp_dir) + _os.sep):
+                    _os.makedirs(_os.path.dirname(abs_p), exist_ok=True)
+                    with open(abs_p, "w", encoding="utf-8") as fh:
+                        fh.write(f_row["content"] or "")
 
-        result = subprocess.run(
-            cmd + [tmp_path],
-            capture_output=True, text=True,
-            timeout=10,
-            cwd=tempfile.gettempdir(),
-        )
-        return {
-            "stdout": result.stdout,
-            "stderr": result.stderr,
-            "exit_code": result.returncode,
-        }
+            target_rel = _sanitize_rel_path(row["filename"])
+            target_path = _os.path.abspath(_os.path.join(tmp_dir, target_rel))
+            if not target_path.startswith(_os.path.abspath(tmp_dir) + _os.sep):
+                raise HTTPException(status_code=400, detail="Invalid file path")
+
+            result = subprocess.run(
+                cmd + [target_path],
+                capture_output=True, text=True,
+                timeout=10,
+                cwd=tmp_dir,
+                env=_build_sandboxed_env(),
+            )
+            return {
+                "stdout": result.stdout,
+                "stderr": result.stderr,
+                "exit_code": result.returncode,
+            }
     except subprocess.TimeoutExpired:
         return {"stdout": "", "stderr": "⏱ Execution timed out (10s limit)\n\nIf your code needs user input, download and run it locally.", "exit_code": 1}
     except FileNotFoundError:
         return {"stdout": "", "stderr": f"Runtime not found: {cmd[0]} is not installed on the server.", "exit_code": 1}
+    except HTTPException:
+        raise
     except Exception as e:
         return {"stdout": "", "stderr": str(e), "exit_code": 1}
-    finally:
-        try: _os.unlink(tmp_path)
-        except: pass
 
-# ── Terminal (web fallback — run arbitrary commands) ───────────────────────────
+# ── Terminal (web fallback — disabled by default for multi-tenant safety) ─────
 
 class TerminalCommand(BaseModel):
     command: str
 
 @router.post("/{project_id}/terminal")
 async def run_terminal_command(project_id: str, body: TerminalCommand, current=Depends(get_current_user), db=Depends(get_db)):
-    """Run a shell command in a sandboxed subprocess. Web fallback for terminal."""
+    """Run a shell command in an isolated temp dir without server secrets (opt-in via ALLOW_WEB_TERMINAL=true)."""
     await _assert_member(project_id, current["sub"], db)
+
+    if _os.getenv("ALLOW_WEB_TERMINAL", "false").lower() != "true":
+        raise HTTPException(
+            status_code=403,
+            detail="Web terminal is disabled on this server for security. Use Yantrik Desktop for local PTY terminal, or set ALLOW_WEB_TERMINAL=true in backend/.env for trusted local development."
+        )
 
     cmd = body.command.strip()
     if not cmd:
@@ -679,18 +848,20 @@ async def run_terminal_command(project_id: str, body: TerminalCommand, current=D
 
     try:
         shell = sys.platform == "win32"
-        result = subprocess.run(
-            cmd if shell else cmd.split(),
-            capture_output=True, text=True,
-            timeout=15,
-            cwd=tempfile.gettempdir(),
-            shell=shell,
-        )
-        return {
-            "stdout": result.stdout,
-            "stderr": result.stderr,
-            "exit_code": result.returncode,
-        }
+        with tempfile.TemporaryDirectory(prefix="yantrik_term_") as tmp_dir:
+            result = subprocess.run(
+                cmd if shell else cmd.split(),
+                capture_output=True, text=True,
+                timeout=15,
+                cwd=tmp_dir,
+                env=_build_sandboxed_env(),
+                shell=shell,
+            )
+            return {
+                "stdout": result.stdout,
+                "stderr": result.stderr,
+                "exit_code": result.returncode,
+            }
     except subprocess.TimeoutExpired:
         return {"stdout": "", "stderr": "⏱ Command timed out (15s limit)", "exit_code": 1}
     except FileNotFoundError:
@@ -711,6 +882,7 @@ async def sync_external_file(project_id: str, body: SyncFileRequest, current=Dep
     into the database. Creates new file if not exists, updates if exists.
     """
     await _assert_member(project_id, current["sub"], db)
+    clean_name = _sanitize_rel_path(body.filename)
 
     # Check size limits
     await _check_size_only(current["sub"], body.content, db)
@@ -718,7 +890,7 @@ async def sync_external_file(project_id: str, body: SyncFileRequest, current=Dep
     # Check if file already exists
     async with db.execute(
         "SELECT id, content FROM workspace_files WHERE project_id=? AND filename=?",
-        (project_id, body.filename)
+        (project_id, clean_name)
     ) as cur:
         existing = await cur.fetchone()
 
@@ -738,10 +910,10 @@ async def sync_external_file(project_id: str, body: SyncFileRequest, current=Dep
         # Create new file
         await _check_file_limits(project_id, current["sub"], body.content, db)
         file_id = str(uuid.uuid4())
-        lang = _detect_language(body.filename)
+        lang = _detect_language(clean_name)
         await db.execute(
             "INSERT INTO workspace_files (id, project_id, filename, content, language, created_by) VALUES (?,?,?,?,?,?)",
-            (file_id, project_id, body.filename, body.content, lang, "system")
+            (file_id, project_id, clean_name, body.content, lang, "system")
         )
         await _save_version(file_id, project_id, body.content, "system", "External sync", db)
         await db.commit()
@@ -753,10 +925,11 @@ async def delete_external_file(project_id: str, filename: str, current=Depends(g
     Delete a file from the database when it's deleted from the local filesystem.
     """
     await _assert_member(project_id, current["sub"], db)
+    clean_name = _sanitize_rel_path(filename)
 
     await db.execute(
         "DELETE FROM workspace_files WHERE project_id=? AND filename=?",
-        (project_id, filename)
+        (project_id, clean_name)
     )
     await db.commit()
     return {"ok": True}

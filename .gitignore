@@ -1,16 +1,27 @@
 # Environment files (contain secrets)
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!.env.*.example
 
 # Database files
 *.db
 *.db-journal
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
+*.sqlite-wal
+*.sqlite-shm
 
-# Firebase credentials (deprecated)
+# Private keys & credentials
 firebase-credentials.json
+*.pem
+*.key
+*.p12
+*.pfx
+*credentials*.json
+*service-account*.json
 
 # Python
 __pycache__/
@@ -20,6 +31,7 @@ __pycache__/
 .Python
 env/
 venv/
+.venv/
 ENV/
 build/
 develop-eggs/
@@ -27,8 +39,8 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
+/lib/
+/lib64/
 parts/
 sdist/
 var/
@@ -48,13 +60,20 @@ yarn.lock
 # Electron
 dist-electron/
 
-# IDE
+# IDE / AI assistants & local settings
+.claude/
+*.local.json
 .vscode/
 .idea/
 *.swp
 *.swo
 *~
 .DS_Store
+Thumbs.db
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
 
 # Logs
 logs/

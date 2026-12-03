@@ -17,11 +17,26 @@
       "filter": [
         "**/*.py",
         "requirements.txt",
-        "*.json",
+        ".env.example",
+        "!venv/**",
+        "!.venv/**",
+        "!.claude/**",
+        "!tests/**",
         "!**/__pycache__/**",
         "!**/*.pyc",
-        "!hive.db"
+        "!*.db",
+        "!*.db-*",
+        "!*.sqlite*",
+        "!.env",
+        "!.env.*",
+        "!*.pem",
+        "!*.key",
+        "!*credentials*.json"
       ]
+    },
+    {
+      "from": "frontend/dist",
+      "to": "frontend/dist"
     }
   ],
   "win": {

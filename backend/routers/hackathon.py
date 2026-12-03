@@ -200,9 +200,14 @@ async def invite_member(hid: str, tid: str, uid: str, current=Depends(get_curren
     if not await _is_team_leader(tid, current["sub"], db):
         raise HTTPException(status_code=403, detail="Only team leader can invite")
 
-    # Check member limit
+    # Check hackathon & team association and member limit
     async with db.execute("SELECT max_per_team FROM hackathons WHERE id=?", (hid,)) as cur:
         h = await cur.fetchone()
+    if not h:
+        raise HTTPException(status_code=404, detail="Hackathon not found")
+    async with db.execute("SELECT id FROM hackathon_teams WHERE id=? AND hackathon_id=?", (tid, hid)) as cur:
+        if not await cur.fetchone():
+            raise HTTPException(status_code=404, detail="Team not found in this hackathon")
     async with db.execute("SELECT COUNT(*) as c FROM hackathon_team_members WHERE team_id=?", (tid,)) as cur:
         count = (await cur.fetchone())["c"]
     if count >= h["max_per_team"]:
@@ -307,6 +312,8 @@ async def judge_overview(hid: str, current=Depends(get_current_user), db=Depends
 
 @router.patch("/{hid}/status")
 async def update_status(hid: str, body: UpdateStatusRequest, current=Depends(get_current_user), db=Depends(get_db)):
+    if body.status not in {"upcoming", "active", "ended"}:
+        raise HTTPException(status_code=400, detail="Status must be upcoming, active, or ended")
     if not await _is_organizer(hid, current["sub"], db):
         raise HTTPException(status_code=403, detail="Organizer only")
     await db.execute("UPDATE hackathons SET status=? WHERE id=?", (body.status, hid))

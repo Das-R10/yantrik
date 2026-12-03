@@ -49,6 +49,22 @@
   --filetree-w:  200px;
 }
 
+[data-theme="light"] {
+  --bg:          #f8fafc;
+  --bg1:         #ffffff;
+  --bg2:         #f1f5f9;
+  --bg3:         #e2e8f0;
+  --border:      #e2e8f0;
+  --border-hi:   #cbd5e1;
+  --text:        #0f172a;
+  --text-muted:  #475569;
+  --text-dim:    #64748b;
+  --bg-muted:    #f1f5f9;
+  --glass:       rgba(255, 255, 255, 0.85);
+  --glass-border: rgba(15, 23, 42, 0.08);
+  --glass-highlight: rgba(255, 255, 255, 0.6);
+}
+
 html, body, #root {
   height: 100%;
   background: var(--bg);

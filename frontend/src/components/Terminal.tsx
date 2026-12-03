@@ -26,7 +26,7 @@
  *   )}
  */
 
-import React, { useEffect, useRef, useCallback } from 'react'
+import React, { useEffect, useRef, useCallback, useState } from 'react'
 import { X } from 'lucide-react'
 
 // xterm.js — only imported when actually needed
@@ -91,6 +91,20 @@ export default function Terminal({
   const termRef      = useRef<any>(null)   // xterm Terminal instance
   const fitRef       = useRef<any>(null)   // FitAddon instance
   const cleanupRef   = useRef<(() => void)[]>([])
+
+  // Web fallback state (declared unconditionally to satisfy Rules of Hooks)
+  const [cmdInput, setCmdInput] = useState('')
+  const [cmdHistory, setCmdHistory] = useState<{ cmd: string; output: string; exit_code: number }[]>([])
+  const [cmdRunning, setCmdRunning] = useState(false)
+  const [historyIndex, setHistoryIndex] = useState(-1)
+  const commandLog = useRef<string[]>([])
+  const webBottomRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!isDesktop()) {
+      webBottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+    }
+  }, [cmdHistory, runOutput])
 
   // ── Desktop: initialize xterm + PTY ─────────────────────────────────────────
 
@@ -200,7 +214,7 @@ export default function Terminal({
   if (isDesktop()) {
     return (
       <div style={{
-        height: 260,
+        height: '100%',
         background: '#0d1117',
         borderTop: '1px solid #21262d',
         flexShrink: 0,
@@ -253,17 +267,6 @@ export default function Terminal({
   }
 
   // ── Render: Web fallback (enhanced terminal-like experience) ──────────────────
-
-  const [cmdInput, setCmdInput] = React.useState('')
-  const [cmdHistory, setCmdHistory] = React.useState<{ cmd: string; output: string; exit_code: number }[]>([])
-  const [cmdRunning, setCmdRunning] = React.useState(false)
-  const [historyIndex, setHistoryIndex] = React.useState(-1)
-  const commandLog = React.useRef<string[]>([])
-  const webBottomRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    webBottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [cmdHistory, runOutput])
 
   async function runCommand() {
     const cmd = cmdInput.trim()

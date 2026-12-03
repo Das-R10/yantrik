@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { ArrowLeft, Eye, Users, Bot, MessageSquare, Send, Lock, Check, X, Globe, Zap, Clock } from 'lucide-react'
-import api from '../lib/api'
+import api, { getWsUrl } from '../lib/api'
 import { useAuthStore } from '../lib/store'
 
 interface Message {
@@ -52,7 +52,7 @@ export default function PublicProjectPage() {
   useEffect(() => {
     if (!isMember || !token || !id) return
     const ws = new WebSocket(
-      `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/api/chat/ws/${id}?token=${token}`
+      getWsUrl(`/chat/ws/${id}?token=${token}`)
     )
     wsRef.current = ws
     ws.onopen  = () => setConnected(true)

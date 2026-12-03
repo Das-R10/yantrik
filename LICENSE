@@ -1,0 +1,36 @@
+PROPRIETARY SOURCE CODE & INTELLECTUAL PROPERTY NOTICE (DRAFT FOR ACQUISITION)
+
+Copyright (c) 2026 Yantrik. All Rights Reserved.
+
+1. Scope of Proprietary Ownership
+This notice covers only the original Yantrik source code, application logic,
+configuration templates, desktop shell integration, visual assets, and
+documentation authored specifically for the Yantrik project ("Original Work").
+
+2. Acquisition / Transfer Terms (Draft)
+Prior to completion of a binding Asset / IP Purchase Agreement (e.g., via
+ExitBid), no license is granted to copy, redistribute, sublicense, or
+commercially deploy the Original Work outside authorized due-diligence review.
+Upon closing and full settlement of the executed acquisition agreement, all
+right, title, and interest in the Original Work are intended to transfer
+exclusively to the Acquirer, subject to the terms of that executed agreement
+(replace this draft notice with the Acquirer's entity name and chosen license
+post-closing).
+
+3. Third-Party Open-Source Software (No Ownership Claimed)
+This repository incorporates and depends upon third-party open-source software
+packages installed via PyPI (`backend/requirements.txt`) and npm
+(`package.json`, `frontend/package.json`), including but not limited to
+FastAPI, Uvicorn, Pydantic, PyJWT, bcrypt, cryptography, aiosqlite, httpx,
+React, TypeScript, Vite, Monaco Editor, xterm.js, Tailwind CSS, Radix UI,
+Zustand, TanStack Query, Axios, Electron, node-pty, chokidar, and
+electron-builder.
+
+NO OWNERSHIP IS CLAIMED OVER ANY THIRD-PARTY LIBRARIES OR DEPENDENCIES. Each
+third-party component remains the copyright of its respective authors and is
+governed solely by its own upstream open-source license (such as MIT,
+BSD-3-Clause, Apache-2.0, or ISC).
+
+4. Disclaimer
+THE ORIGINAL WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, EXCEPT AS EXPRESSLY STATED IN AN EXECUTED ACQUISITION AGREEMENT.

@@ -40,6 +40,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ptyKill: (projectId) =>
     ipcRenderer.send('pty:kill', { projectId }),
 
+  ptyExec: (payload) =>
+    ipcRenderer.invoke('pty:exec', payload),
+
+  ptyCancelExec: (execId) =>
+    ipcRenderer.send('pty:cancel-exec', { execId }),
+
+  onPtyExecChunk: (callback) => {
+    const handler = (_event, data) => callback(data)
+    ipcRenderer.on('pty:exec-chunk', handler)
+    return () => ipcRenderer.removeListener('pty:exec-chunk', handler)
+  },
+
   /**
    * Subscribe to output from the PTY.
    * @returns {() => void}  cleanup function — call it in useEffect cleanup

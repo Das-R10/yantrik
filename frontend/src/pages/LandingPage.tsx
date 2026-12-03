@@ -1,6 +1,6 @@
 import React, { useRef, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Code2, Users, Zap, Sparkles, GitBranch, Terminal } from 'lucide-react'
+import { Code2, Users, Zap, Sparkles, History, Terminal } from 'lucide-react'
 import { useAuthStore } from '../lib/store'
 
 const LandingPage: React.FC = () => {
@@ -16,32 +16,32 @@ const LandingPage: React.FC = () => {
     {
       icon: <Code2 size={22} />,
       title: 'AI-Powered Coding',
-      description: 'Multiple LLM providers including Groq, OpenAI, Anthropic, and Google'
+      description: 'Multiple LLM providers including Groq, OpenAI, Anthropic, Google Gemini, and local Ollama'
     },
     {
       icon: <Users size={22} />,
       title: 'Team Collaboration',
-      description: 'Real-time collaboration with shared workspaces and instant sync'
+      description: 'Shared workspaces with real-time WebSocket team chat, file syncing, and AI diff collaboration'
     },
     {
       icon: <Terminal size={22} />,
       title: 'Integrated Terminal',
-      description: 'Full PTY terminal support for seamless development workflow'
+      description: 'Full PTY terminal in Yantrik Desktop for local shell workflows'
     },
     {
       icon: <Zap size={22} />,
-      title: 'Lightning Fast',
-      description: 'Optimized for speed with instant feedback and real-time updates'
+      title: 'Sandboxed Execution',
+      description: 'Run workspace scripts with fast output feedback and secret-stripped execution'
     },
     {
-      icon: <GitBranch size={22} />,
-      title: 'Git Integration',
-      description: 'Built-in version control with branch management and conflict resolution'
+      icon: <History size={22} />,
+      title: 'Version History & Diffs',
+      description: 'Automatic file revision history with side-by-side AI diff review and rollback'
     },
     {
       icon: <Sparkles size={22} />,
       title: 'Smart Agents',
-      description: 'Autonomous AI agents that help with complex coding tasks'
+      description: 'Multi-step @agent planning and diff proposals directly inside your workspace'
     }
   ]
 

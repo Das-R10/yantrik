@@ -1,116 +1,118 @@
-# Hive — Setup Guide
+# Yantrik — Setup Guide
 
-## Quick Start (Local Dev)
+This guide covers setting up Yantrik from a fresh clone for **Web Development**, **Desktop (Electron) Development**, and **Testing**.
 
-### Backend
+---
+
+## Prerequisites
+
+- **Python** 3.11 or 3.12+
+- **Node.js** 18+ (tested with Node 24.14.0 & npm 11.9.0)
+- **Windows only (for Desktop `node-pty`)**: Visual Studio Build Tools with C++ workload (required if building `node-pty` from source)
+- **Optional**: [Ollama](https://ollama.com) for local LLM inference, and a [Supabase](https://supabase.com) project if you want hosted email verification / password recovery instead of built-in local JWT auth.
+
+---
+
+## 1. Backend Setup (FastAPI + SQLite)
+
 ```bash
 cd backend
 python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
+
+# Windows PowerShell / CMD:
+venv\Scripts\activate
+# macOS / Linux:
+# source venv/bin/activate
+
 pip install -r requirements.txt
 cp .env.example .env
-# Edit .env with your keys
+```
+
+Edit `backend/.env` and set strong random values for `JWT_SECRET` and `ENCRYPTION_SECRET`:
+
+```bash
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Initialize the SQLite database (`hive.db` by default):
+
+```bash
 python migrate.py
+```
+
+Start the backend server (listens on `http://localhost:8000`):
+
+```bash
 python run.py
 ```
 
-### Frontend
+Verify health:
+
+```bash
+curl http://localhost:8000/api/health
+# {"status":"ok","version":"1.0.0"}
+```
+
+---
+
+## 2. Frontend Setup (React + Vite)
+
 ```bash
 cd frontend
 npm install --legacy-peer-deps
 cp .env.example .env
-# Edit .env with Firebase config
-npm start
 ```
+
+> **Authentication Mode:**
+> - If `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `frontend/.env` are left as placeholders or omitted, Yantrik automatically uses **built-in local email/password auth** (`/api/auth/signup` and `/api/auth/login`).
+> - If you configure real Supabase credentials in both `frontend/.env` and `backend/.env`, Yantrik uses Supabase Auth + `/api/auth/supabase`. See [SUPABASE_SETUP.md](./SUPABASE_SETUP.md).
+
+Start the Vite dev server (listens on `http://localhost:3000` and proxies `/api` + WebSockets to `localhost:8000`):
+
+```bash
+npm run dev
+```
+
+Open `http://localhost:3000` in your browser.
 
 ---
 
-## Firebase Setup (Google Sign-In) — 10 minutes
+## 3. Desktop App Setup (Electron + node-pty)
 
-### 1. Create Firebase Project
-- Go to console.firebase.google.com
-- New Project → name it (e.g. "hive-app")
-- Disable Google Analytics (optional)
+From the repository root (above `backend/` and `frontend/`):
 
-### 2. Enable Google Auth
-- Build → Authentication → Get Started
-- Sign-in providers → Google → Enable
-- Add your domain to Authorized domains (localhost is already there)
+```bash
+npm install
+npm run dev
+```
 
-### 3. Get Web App Config (for frontend)
-- Project Settings (gear icon) → Your apps → Add app → Web (</>)
-- Register app → copy the firebaseConfig object
-- Paste values into `frontend/.env`:
-  ```
-  VITE_FIREBASE_API_KEY=AIza...
-  VITE_FIREBASE_AUTH_DOMAIN=your-project.firebaseapp.com
-  VITE_FIREBASE_PROJECT_ID=your-project-id
-  ...
-  ```
+`npm run dev` starts the Vite dev server on `:3000`, waits until it is reachable, and launches Electron (`electron/main.js`). Electron automatically locates `backend/venv` (if present) and spawns `uvicorn` on `:8000`.
 
-### 4. Get Service Account (for backend)
-- Project Settings → Service Accounts tab
-- Generate new private key → downloads a JSON file
-- Move it to `backend/firebase-credentials.json`
-- Add to `backend/.env`:
-  ```
-  FIREBASE_CREDENTIALS_PATH=firebase-credentials.json
-  ```
+> **Note:** `package.json` clears `ELECTRON_RUN_AS_NODE` via `cross-env` so launching from VS Code / Cursor / Antigravity integrated terminals works reliably.
 
 ---
 
-## Deployment Checklist
+## 4. Running Builds, Tests & Linting
 
-### Before going live:
-- [ ] Change JWT_SECRET to a long random string
-- [ ] Change ENCRYPTION_SECRET to a long random string
-- [ ] Set ALLOWED_ORIGINS to your actual domain
-- [ ] Set GROQ_API_KEY
-- [ ] Set Firebase credentials
-- [ ] Set Razorpay keys (for India payments)
-- [ ] Set Stripe keys (for global payments)
-- [ ] Switch from SQLite to PostgreSQL (see below)
-- [ ] Set up HTTPS
-
-### Switch to PostgreSQL (production):
-Replace aiosqlite with asyncpg or use SQLAlchemy async.
-Set DATABASE_URL in .env:
-```
-DATABASE_URL=postgresql+asyncpg://user:pass@host/dbname
+### Backend Unit & API Security Tests
+```bash
+cd backend
+python -m unittest discover -s tests -v
 ```
 
-### Recommended hosting:
-- Backend: Railway.app or Render.com (free tier available)
-- Frontend: Vercel or Netlify (free)
-- Database: Supabase (free PostgreSQL)
+### Frontend Tests, Typecheck, Lint & Production Build
+```bash
+cd frontend
+npm run test          # Vitest suite
+npx tsc --noEmit      # TypeScript check
+npm run lint          # ESLint
+npm run build         # Outputs frontend/dist/
+```
 
----
-
-## All Environment Variables
-
-### Backend (.env)
-| Variable | Required | Description |
-|---|---|---|
-| GROQ_API_KEY | Yes | Free at console.groq.com |
-| JWT_SECRET | Yes | Long random string |
-| ENCRYPTION_SECRET | Yes | Long random string |
-| FIREBASE_CREDENTIALS_PATH | For Google auth | Path to JSON file |
-| ALLOWED_ORIGINS | Production | Comma-separated domains |
-| RAZORPAY_KEY_ID | For payments (India) | From razorpay.com |
-| RAZORPAY_KEY_SECRET | For payments (India) | From razorpay.com |
-| STRIPE_SECRET_KEY | For payments (global) | From stripe.com |
-| STRIPE_PUBLISHABLE_KEY | For payments (global) | From stripe.com |
-| STRIPE_WEBHOOK_SECRET | For payments (global) | From Stripe webhook |
-| STRIPE_PRICE_BYOK | For payments (global) | Stripe price ID |
-| STRIPE_PRICE_OLLAMA | For payments (global) | Stripe price ID |
-| FRONTEND_URL | For Stripe redirect | Your frontend URL |
-
-### Frontend (.env)
-| Variable | Required | Description |
-|---|---|---|
-| VITE_FIREBASE_API_KEY | For Google auth | From Firebase console |
-| VITE_FIREBASE_AUTH_DOMAIN | For Google auth | From Firebase console |
-| VITE_FIREBASE_PROJECT_ID | For Google auth | From Firebase console |
-| VITE_FIREBASE_STORAGE_BUCKET | For Google auth | From Firebase console |
-| VITE_FIREBASE_MESSAGING_SENDER_ID | For Google auth | From Firebase console |
-| VITE_FIREBASE_APP_ID | For Google auth | From Firebase console |
+### Electron Unpacked / Installer Build
+```bash
+# From repository root:
+npm run build:frontend
+npm run pack          # Unpacked desktop build in dist-electron/win-unpacked/
+npm run build         # Full installer build via electron-builder
+```

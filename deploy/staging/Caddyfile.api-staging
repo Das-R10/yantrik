@@ -1,0 +1,9 @@
+# Yantrik Staging API — Alternative Caddyfile Block (if Azure VM uses Caddy)
+# Append ONLY to a separate staging include (e.g. /etc/caddy/conf.d/api-staging.caddy)
+# Do NOT alter production site blocks.
+
+api-staging.yantrik.codes {
+    reverse_proxy 127.0.0.1:8001 {
+        header_up X-Real-IP {remote_host}
+    }
+}

@@ -64,13 +64,13 @@ const sections = [
     ]
   },
   {
-    icon: <Zap size={20} color="var(--accent)" />, title: 'BYOK — Use Premium Models',
+    icon: <Zap size={20} color="var(--accent)" />, title: 'BYOK — Use Your Own API Keys',
     steps: [
-      'All model tiers are unlocked during the testing phase — no upgrade needed!',
-      'After payment, go to Profile → API Keys',
-      'Paste your OpenAI / Anthropic / Google key',
-      'Your key is AES-256 encrypted — we never see it in plaintext',
-      'Switch to GPT-4o, Claude, or Gemini in any workspace',
+      'All model tiers (Groq, BYOK, and local Ollama) are unlocked out of the box',
+      'Go to Profile → API Keys',
+      'Paste your Groq, OpenAI, Anthropic, or Google Gemini key',
+      'Your key is encrypted at rest (Fernet) — we never see or return it in plaintext',
+      'Switch to Llama, GPT-4o, Claude, Gemini, or local Ollama in any workspace',
     ]
   },
 ]
@@ -86,7 +86,7 @@ export default function HowToUsePage() {
 
       <div style={S.hero}>
         <div className="tag tag-green" style={{ fontSize: 12, marginBottom: 16 }}>Documentation</div>
-        <h1 style={S.title}>How to use Hive</h1>
+        <h1 style={S.title}>How to use Yantrik</h1>
         <p style={S.sub}>Everything you need to know to get the most out of collaborative AI</p>
       </div>
 

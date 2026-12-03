@@ -65,7 +65,7 @@ function statusLabel(status: Step['status']) {
 export default function AgentSteps({ goal, steps, username, avatarColor, onReviewDiff }: Props) {
   const [collapsed, setCollapsed] = useState(false)
 
-  const doneCount    = steps.filter(s => s.status === 'done').length
+  const doneCount    = steps.filter(s => s.status === 'done' || s.status === 'pending_review').length
   const totalCount   = steps.length
   const hasRunning   = steps.some(s => s.status === 'running')
   const hasError     = steps.some(s => s.status === 'error')

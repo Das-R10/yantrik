@@ -20,6 +20,7 @@ from routers.billing import router as billing_router  # Stub — payments disabl
 from routers.forum import router as forum_router
 from routers.friends import router as friends_router
 from routers.hackathon import router as hackathon_router
+from core.config import get_allowed_origins, validate_production_config
 from core.database import init_db
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -39,14 +40,12 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 app = FastAPI(title="Yantrik API", version="1.0.0")
 
 # -- CORS (MUST be first to handle preflight OPTIONS requests) --
-ALLOWED_ORIGINS = [o.strip() for o in os.getenv(
-    "ALLOWED_ORIGINS", "http://localhost:3000,http://localhost:5173,http://localhost:8000"
-).split(",")]
+ALLOWED_ORIGINS = get_allowed_origins()
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
-    allow_credentials=True,
+    allow_credentials="*" not in ALLOWED_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -55,9 +54,10 @@ app.add_middleware(
 app.add_middleware(SecurityHeadersMiddleware)
 
 # -- Supabase Configuration Check --
-if not os.getenv("SUPABASE_URL") or not os.getenv("SUPABASE_SERVICE_KEY"):
-    print("WARNING: SUPABASE_URL or SUPABASE_SERVICE_KEY not configured.")
-    print("         Authentication features may not work properly.")
+_supa_url = os.getenv("SUPABASE_URL", "").strip()
+_supa_key = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
+if not _supa_url or not _supa_key or "your-project" in _supa_url or "your-service-role-key" in _supa_key:
+    print("INFO: Supabase not configured — using built-in local email/password authentication.")
 else:
     print("Supabase configuration detected.")
 
@@ -81,11 +81,9 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 @app.on_event("startup")
 async def startup():
+    for warning in validate_production_config():
+        print(warning)
     await init_db()
-    if os.getenv("JWT_SECRET", "yantrik-secret-change-in-prod") == "yantrik-secret-change-in-prod":
-        print("WARNING: JWT_SECRET is using the default value.")
-    if os.getenv("ENCRYPTION_SECRET", "yantrik-default-change-in-prod-please") == "yantrik-default-change-in-prod-please":
-        print("WARNING: ENCRYPTION_SECRET is using the default value.")
 
 # -- API Routers (all under /api prefix to match frontend) --
 # NOTE: files_router must be registered BEFORE projects.router since both share

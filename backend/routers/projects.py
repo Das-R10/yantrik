@@ -18,18 +18,21 @@ class UpdateModelRequest(BaseModel):
 
 @router.post("/")
 async def create_project(body: CreateProjectRequest, current=Depends(get_current_user), db=Depends(get_db)):
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Project name cannot be empty")
     project_id = str(uuid.uuid4())
     invite_code = secrets.token_urlsafe(8)
     await db.execute(
         "INSERT INTO projects (id, name, description, owner_id, invite_code) VALUES (?,?,?,?,?)",
-        (project_id, body.name, body.description, current["sub"], invite_code)
+        (project_id, name, body.description, current["sub"], invite_code)
     )
     await db.execute(
-        "INSERT INTO project_members (project_id, user_id) VALUES (?,?)",
+        "INSERT INTO project_members (project_id, user_id, role) VALUES (?,?,'owner')",
         (project_id, current["sub"])
     )
     await db.commit()
-    return {"id": project_id, "name": body.name, "description": body.description, "invite_code": invite_code}
+    return {"id": project_id, "name": name, "description": body.description, "invite_code": invite_code}
 
 @router.get("/")
 async def list_projects(current=Depends(get_current_user), db=Depends(get_db)):
@@ -86,9 +89,17 @@ async def join_project(invite_code: str, current=Depends(get_current_user), db=D
 
 @router.patch("/{project_id}/model")
 async def update_model(project_id: str, body: UpdateModelRequest, current=Depends(get_current_user), db=Depends(get_db)):
+    if not body.model.strip():
+        raise HTTPException(status_code=400, detail="Model cannot be empty")
+    async with db.execute(
+        "SELECT 1 FROM project_members WHERE project_id=? AND user_id=?",
+        (project_id, current["sub"])
+    ) as cur:
+        if not await cur.fetchone():
+            raise HTTPException(status_code=403, detail="Not a member")
     await db.execute(
         "UPDATE project_members SET model=? WHERE project_id=? AND user_id=?",
-        (body.model, project_id, current["sub"])
+        (body.model.strip(), project_id, current["sub"])
     )
     await db.commit()
     return {"ok": True}

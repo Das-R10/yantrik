@@ -1,6 +1,6 @@
 # Supabase Auth Setup Guide
 
-This guide walks you through setting up Supabase Auth to replace Firebase, with **email confirmation** and **Google OAuth** support.
+This guide walks you through setting up optional **Supabase Auth** (email/password signup with **email confirmation** and password reset). If you skip Supabase configuration, Yantrik automatically uses its built-in local email/password JWT authentication.
 
 ---
 
@@ -60,8 +60,7 @@ ENCRYPTION_SECRET=another-secret-for-encryption
 DB_PATH=hive.db
 
 SUPABASE_URL=https://your-project.supabase.co
-SUPABASE_ANON_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
-SUPABASE_SERVICE_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im96Y3ZzbHl5aXhmcW13aWdid2l1Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc3NDk1NjYyNCwiZXhwIjoyMDkwNTMyNjI0fQ.3V_l6C85ie37AKgbtEsHabAnkbkmgHb-zFTmkOlpCsU
+SUPABASE_SERVICE_KEY=your-service-role-key-here
 
 ALLOWED_ORIGINS=http://localhost:3000
 FRONTEND_URL=http://localhost:3000
@@ -117,7 +116,7 @@ npm run dev
 ### Run Desktop App (Electron)
 
 ```bash
-cd final-project
+# From the repository root:
 npm install
 npm run dev
 ```
@@ -154,22 +153,14 @@ npm run dev
 - Check spam folder
 - Can resend confirmation from the UI
 
-### Google Auth Not Working
-
-1. Check Google Cloud Console redirect URIs match exactly
-2. Ensure Supabase URL is in authorized JavaScript origins
-3. Verify Client ID and Secret are correct in Supabase
-
 ### "Invalid Supabase token" Error
 
 - Check `SUPABASE_SERVICE_KEY` is set correctly in backend `.env`
 - Service role key is different from anon key!
 
-### Migration Issues
+### Email-Confirmed Accounts Without Local Passwords
 
-If you have existing users:
-- Old Firebase users will need to re-create accounts or you can migrate data
-- Run `python migrate.py` to add the new `supabase_uid` column
+- Users authenticating via Supabase are linked via the `supabase_uid` column (created by `python migrate.py`).
 
 ---
 
@@ -199,7 +190,6 @@ This allows linking between your local user records and Supabase Auth users.
 
 After setup is working:
 1. Test email signup with confirmation
-2. Test Google OAuth
-3. Test password reset
-4. Configure production domains in Supabase
-5. Set up custom SMTP for production emails (SendGrid, AWS SES, etc.)
+2. Test password reset
+3. Configure production domains and Redirect URLs in Supabase
+4. Set up custom SMTP for production emails (SendGrid, AWS SES, etc.)

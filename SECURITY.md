@@ -10,11 +10,12 @@ Before deploying, set these secure values:
 
 | Variable | Purpose | How to Generate |
 |----------|---------|-----------------|
+| `ENVIRONMENT` | Enforces fail-fast prod checks (`production`) | Set `ENVIRONMENT=production` |
 | `JWT_SECRET` | Signs authentication tokens | `openssl rand -hex 32` |
 | `ENCRYPTION_SECRET` | Encrypts user API keys | `openssl rand -hex 32` |
 | `SUPABASE_SERVICE_KEY` | Verifies Supabase tokens | From Supabase Dashboard |
 
-**⚠️ NEVER use default values in production!**
+**⚠️ NEVER use default values in production!** When `ENVIRONMENT=production` (or `ALLOWED_ORIGINS` includes non-localhost origins), `backend/core/config.py` refuses to start if `JWT_SECRET` or `ENCRYPTION_SECRET` is missing, shorter than 32 characters, or a placeholder, or if `ALLOWED_ORIGINS` contains `*`.
 
 ### Files to NEVER Commit
 
@@ -26,13 +27,14 @@ Before deploying, set these secure values:
 
 ## 🛡️ Security Headers
 
-The application includes:
+The backend (`SecurityHeadersMiddleware` in `backend/main.py`) includes:
 
 - **X-Content-Type-Options: nosniff** - Prevents MIME sniffing
 - **X-Frame-Options: DENY** - Prevents clickjacking
 - **X-XSS-Protection: 1; mode=block** - XSS filter
 - **Referrer-Policy: strict-origin-when-cross-origin** - Controls referrer info
-- **Content-Security-Policy** - Restricts resource loading
+
+> **Note:** `Content-Security-Policy` (CSP) is not currently set by `SecurityHeadersMiddleware` (because Monaco Editor loads assets from CDN by default and Vite/inline styles are used); configure CSP at your reverse proxy if required for your deployment.
 
 ## 📊 Supabase Security
 
@@ -58,8 +60,9 @@ The application includes:
 - [ ] Changed JWT_SECRET from default
 - [ ] Changed ENCRYPTION_SECRET from default
 - [ ] Configured Supabase with RLS policies
-- [ ] Removed Firebase credentials (if not using)
-- [ ] Set proper CORS origins
+- [ ] Removed any legacy credential files from local/server disks
+- [ ] Set proper CORS origins (`ALLOWED_ORIGINS`)
+- [ ] Kept `ALLOW_WEB_TERMINAL=false` on multi-tenant/hosted web deployments
 - [ ] Enabled HTTPS for web deployments
 - [ ] Removed `.env` from version control
 - [ ] Added `.env` to `.gitignore`
@@ -94,7 +97,6 @@ If you discover a security vulnerability, please report it responsibly.
 
 ## Recent Security Changes
 
-- **2026-03-31**: Removed Google OAuth (Firebase) authentication
-- **2026-03-31**: Added Content Security Policy (CSP)
-- **2026-03-31**: Added security headers middleware
-- **2026-03-31**: Removed `google_id` from database schema
+- **2026-03-31**: Removed legacy Google OAuth (Firebase) authentication and `google_id` column
+- **2026-03-31**: Added security headers middleware (`X-Content-Type-Options`, `X-Frame-Options`, `X-XSS-Protection`, `Referrer-Policy`)
+- **Audit Hardening**: Added path-traversal sanitization (`_sanitize_rel_path`), secret-stripped code execution (`_build_sandboxed_env`), opt-in `ALLOW_WEB_TERMINAL=false` gate, and `pending_review` diff workflow

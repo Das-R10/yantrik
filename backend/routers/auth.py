@@ -29,17 +29,13 @@ class SupabaseAuthRequest(BaseModel):
     email: str
     username: str | None = None
 
-def verify_supabase_token(access_token: str) -> dict:
+async def verify_supabase_token(access_token: str) -> dict:
     """Verify a Supabase JWT token and return user data."""
-    import jwt
     import httpx
 
     try:
-        # Decode without verification first to get the issuer
-        unverified = jwt.decode(access_token, options={"verify_signature": False})
-
         # Get the Supabase URL from env
-        supabase_url = os.getenv("SUPABASE_URL", "")
+        supabase_url = os.getenv("SUPABASE_URL", "").strip()
         if not supabase_url:
             raise HTTPException(status_code=503, detail="Supabase not configured on server")
 
@@ -49,11 +45,11 @@ def verify_supabase_token(access_token: str) -> dict:
             "apikey": os.getenv("SUPABASE_SERVICE_KEY", "")
         }
 
-        response = httpx.get(
-            f"{supabase_url}/auth/v1/user",
-            headers=headers,
-            timeout=10.0
-        )
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.get(
+                f"{supabase_url}/auth/v1/user",
+                headers=headers,
+            )
 
         if response.status_code != 200:
             raise HTTPException(status_code=401, detail="Invalid or expired Supabase token")
@@ -117,7 +113,7 @@ async def me(current=Depends(get_current_user), db=Depends(get_db)):
 async def supabase_auth(body: SupabaseAuthRequest, db=Depends(get_db)):
     """Verify Supabase token and create/get user in local database."""
     # Verify the Supabase token
-    user_data = verify_supabase_token(body.access_token)
+    user_data = await verify_supabase_token(body.access_token)
 
     email = user_data.get("email", "").lower().strip()
     supabase_uid = user_data.get("id", "")
@@ -208,19 +204,26 @@ class AvatarColorRequest(BaseModel):
 
 @router.patch("/avatar-color")
 async def update_avatar_color(body: AvatarColorRequest, current=Depends(get_current_user), db=Depends(get_db)):
-    await db.execute("UPDATE users SET avatar_color=? WHERE id=?", (body.color, current["sub"]))
+    import re
+    if not re.match(r'^#[0-9a-fA-F]{6}$', body.color.strip()):
+        raise HTTPException(status_code=400, detail="Invalid hex color (expected #RRGGBB)")
+    color = body.color.strip()
+    await db.execute("UPDATE users SET avatar_color=? WHERE id=?", (color, current["sub"]))
     await db.commit()
-    return {"ok": True, "color": body.color}
+    return {"ok": True, "color": color}
 
 class UpdateUsernameRequest(BaseModel):
     username: str
 
 @router.patch("/username")
 async def update_username(body: UpdateUsernameRequest, current=Depends(get_current_user), db=Depends(get_db)):
-    if len(body.username) < 2 or len(body.username) > 30:
+    username = body.username.strip()
+    if len(username) < 2 or len(username) > 30:
         raise HTTPException(status_code=400, detail="Username must be 2-30 characters")
+    if not username.replace('_', '').replace('-', '').isalnum():
+        raise HTTPException(status_code=400, detail="Username can only contain letters, numbers, _ and -")
     try:
-        await db.execute("UPDATE users SET username=? WHERE id=?", (body.username, current["sub"]))
+        await db.execute("UPDATE users SET username=? WHERE id=?", (username, current["sub"]))
         await db.commit()
     except Exception:
         raise HTTPException(status_code=400, detail="Username already taken")

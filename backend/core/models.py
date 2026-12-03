@@ -51,11 +51,15 @@ PROVIDER_BASE_URLS = {
 MODEL_DISPLAY = {
     # Groq
     "llama-3.3-70b-versatile":      {"name": "Llama 3.3 70B",        "provider": "groq"},
+    "openai/gpt-oss-120b":          {"name": "GPT-OSS 120B (Groq)",  "provider": "groq"},
+    "qwen/qwen3.8-27b":             {"name": "Qwen 3.8 27B (Groq)",  "provider": "groq"},
+    "openai/gpt-oss-20b":           {"name": "GPT-OSS 20B (Groq)",   "provider": "groq"},
     "llama-3.1-8b-instant":         {"name": "Llama 3.1 8B",         "provider": "groq"},
     "llama3-70b-8192":              {"name": "Llama 3 70B",          "provider": "groq"},
     "llama3-8b-8192":               {"name": "Llama 3 8B",           "provider": "groq"},
     "mixtral-8x7b-32768":           {"name": "Mixtral 8x7B",         "provider": "groq"},
     "gemma2-9b-it":                 {"name": "Gemma 2 9B",           "provider": "groq"},
+    "allam-2-7b":                   {"name": "ALLaM 2 7B (Groq)",    "provider": "groq"},
     "deepseek-r1-distill-llama-70b":{"name": "DeepSeek R1 70B",      "provider": "groq"},
     "meta-llama/llama-4-scout-17b-16e-instruct": {"name": "Llama 4 Scout 17B", "provider": "groq"},
     "meta-llama/llama-4-maverick-17b-128e-instruct": {"name": "Llama 4 Maverick 17B", "provider": "groq"},
@@ -93,6 +97,46 @@ def get_provider(model_id: str) -> str:
     if model_id.startswith("gemini"):    return "google"
     if model_id.startswith("o3") or model_id.startswith("o4"): return "openai"
     return "groq"  # default
+
+_GROQ_NON_CHAT_TOKENS = (
+    "whisper",
+    "orpheus",
+    "tts",
+    "prompt-guard",
+    "safeguard",
+    "playai",
+    "guard",
+)
+
+_GROQ_MODEL_PRIORITY = [
+    "llama-3.3-70b-versatile",
+    "openai/gpt-oss-120b",
+    "qwen/qwen3.8-27b",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "openai/gpt-oss-20b",
+    "llama-3.1-8b-instant",
+    "deepseek-r1-distill-llama-70b",
+    "mixtral-8x7b-32768",
+    "gemma2-9b-it",
+    "allam-2-7b",
+]
+
+
+def is_groq_chat_model(model_id: str) -> bool:
+    """Return True if a Groq model ID is a text/chat completion model rather than audio/guard/TTS."""
+    lowered = model_id.lower()
+    return not any(tok in lowered for tok in _GROQ_NON_CHAT_TOKENS)
+
+
+def groq_model_sort_key(model_id: str) -> tuple[int, str]:
+    """Sort preferred coding/chat Groq models ahead of secondary models."""
+    try:
+        idx = _GROQ_MODEL_PRIORITY.index(model_id)
+    except ValueError:
+        idx = len(_GROQ_MODEL_PRIORITY)
+    return (idx, model_id)
+
 
 def get_tier(model_id: str) -> str:
     m = MODEL_MAP.get(model_id)

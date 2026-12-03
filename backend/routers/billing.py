@@ -18,14 +18,20 @@ router = APIRouter()
 
 # ── Status — returns everything unlocked during testing phase ─────────────────
 
+@router.get("/launch")
+async def launch_window():
+    from core.launch import free_window_info
+    return free_window_info()
+
+
 @router.get("/status")
 async def billing_status(current=Depends(get_current_user)):
-    """During testing phase, report all tiers as active."""
+    """During testing/self-hosted phase, report all tiers as active."""
     return {
         "user_id":        current["sub"],
         "byok_enabled":   True,
         "ollama_enabled": True,
-        "country":        "TESTING",
+        "country":        "SELF_HOSTED",
         "gateway":        "none",
         "currency":       "FREE",
         "symbol":         "",
@@ -35,7 +41,7 @@ async def billing_status(current=Depends(get_current_user)):
             "byok":   {"display": "Free", "amount": 0},
             "ollama": {"display": "Free", "amount": 0},
         },
-        "launch_window": {"active": True, "message": "Testing phase — all features unlocked"},
+        "launch_window": {"active": True, "message": "Self-hosted / testing phase — all tiers unlocked"},
     }
 
 

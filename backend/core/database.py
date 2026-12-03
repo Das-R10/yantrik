@@ -4,13 +4,21 @@ import os
 DB_PATH = os.getenv("DB_PATH", "hive.db")
 
 
+def _ensure_db_dir(path: str) -> None:
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+
+
 async def get_db():
+    _ensure_db_dir(DB_PATH)
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         yield db
 
 
 async def init_db():
+    _ensure_db_dir(DB_PATH)
     async with aiosqlite.connect(DB_PATH) as db:
         await db.executescript("""
             CREATE TABLE IF NOT EXISTS users (
@@ -100,18 +108,40 @@ async def init_db():
             );
 
             CREATE TABLE IF NOT EXISTS agent_jobs (
-                id           TEXT PRIMARY KEY,
-                project_id   TEXT NOT NULL,
-                triggered_by TEXT NOT NULL,
-                instruction  TEXT NOT NULL,
-                model        TEXT NOT NULL,
-                status       TEXT DEFAULT 'pending',
-                plan_json    TEXT,
-                results_json TEXT,
-                created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                completed_at TIMESTAMP,
+                id            TEXT PRIMARY KEY,
+                project_id    TEXT NOT NULL,
+                triggered_by  TEXT NOT NULL,
+                instruction   TEXT NOT NULL,
+                model         TEXT NOT NULL,
+                mode          TEXT DEFAULT 'agent',
+                status        TEXT DEFAULT 'pending',
+                plan_json     TEXT,
+                results_json  TEXT,
+                state_json    TEXT,
+                error_message TEXT,
+                cancelled     INTEGER DEFAULT 0,
+                created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                completed_at  TIMESTAMP,
                 FOREIGN KEY (project_id)   REFERENCES projects(id),
                 FOREIGN KEY (triggered_by) REFERENCES users(id)
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_approvals (
+                id             TEXT PRIMARY KEY,
+                job_id         TEXT NOT NULL,
+                project_id     TEXT NOT NULL,
+                user_id        TEXT NOT NULL,
+                action_type    TEXT NOT NULL,
+                tool_name      TEXT NOT NULL,
+                arguments_json TEXT NOT NULL,
+                reason         TEXT NOT NULL,
+                risk_level     TEXT DEFAULT 'high',
+                status         TEXT DEFAULT 'pending',
+                created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                resolved_at    TIMESTAMP,
+                FOREIGN KEY (job_id)     REFERENCES agent_jobs(id),
+                FOREIGN KEY (project_id) REFERENCES projects(id),
+                FOREIGN KEY (user_id)    REFERENCES users(id)
             );
 
             CREATE TABLE IF NOT EXISTS pending_diffs (
@@ -127,6 +157,7 @@ async def init_db():
                 lines_removed INTEGER DEFAULT 0,
                 risk_level    TEXT DEFAULT 'low',
                 status        TEXT DEFAULT 'pending',
+                applied_live  INTEGER DEFAULT 0,
                 created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 resolved_at   TIMESTAMP,
                 FOREIGN KEY (job_id)     REFERENCES agent_jobs(id),
@@ -205,4 +236,16 @@ async def init_db():
                 PRIMARY KEY (project_id, user_id)
             );
         """)
+        # Safe incremental column upgrades for existing SQLite databases
+        for sql in (
+            "ALTER TABLE agent_jobs ADD COLUMN mode TEXT DEFAULT 'agent'",
+            "ALTER TABLE agent_jobs ADD COLUMN state_json TEXT",
+            "ALTER TABLE agent_jobs ADD COLUMN error_message TEXT",
+            "ALTER TABLE agent_jobs ADD COLUMN cancelled INTEGER DEFAULT 0",
+            "ALTER TABLE pending_diffs ADD COLUMN applied_live INTEGER DEFAULT 0",
+        ):
+            try:
+                await db.execute(sql)
+            except Exception:
+                pass
         await db.commit()

@@ -5,10 +5,11 @@ import {
   FilePlus, FolderPlus, File, Trash2, RotateCcw, ChevronDown, X, History, Download
 } from 'lucide-react'
 import Editor from '@monaco-editor/react'
-import api from '../lib/api'
+import api, { API_BASE_URL, getWsUrl } from '../lib/api'
 import { useAuthStore } from '../lib/store'
 import DiffViewer from '../components/DiffViewer'
 import AgentSteps, { Step } from '../components/AgentSteps'
+import AgentActivityPanel, { AgentRun } from '../components/AgentActivityPanel'
 import Terminal from '../components/Terminal'
 import ResizeHandle from '../components/ResizeHandle'
 import { useResize } from '../hooks/useResize'
@@ -20,6 +21,8 @@ interface Message {
   id: string; author_name: string; author_id?: string; avatar_color?: string
   content: string; is_agent: boolean; agent_model?: string
   triggered_by?: string; timestamp: string; type?: string
+  created_files?: string[]; modified_files?: string[]
+  _activityJobId?: string
   _planMsg?: { job_id: string; goal: string; steps: Step[]; username: string; avatarColor: string }
 }
 
@@ -124,12 +127,16 @@ export default function ProjectPage() {
   const [connected, setConnected]   = useState(false)
   const [projectCwd, setProjectCwd] = useState<string | undefined>(undefined)
 
-  // Chat state
+  // Chat & autonomous agent state
   const [messages, setMessages]         = useState<Message[]>([])
   const [input, setInput]               = useState('')
+  const [agentMode, setAgentMode]       = useState<'agent' | 'ask' | 'chat'>('agent')
   const [agentTyping, setAgentTyping]   = useState<{ username: string; model: string } | null>(null)
   const [activePanel, setActivePanel]   = useState<Panel>('chat')
   const [activeJobs, setActiveJobs]     = useState<Record<string, { goal: string; steps: Step[] }>>({})
+  const [agentRuns, setAgentRuns]       = useState<Record<string, AgentRun>>({})
+  const [showJobHistory, setShowJobHistory] = useState(false)
+  const [jobHistory, setJobHistory]     = useState<any[]>([])
 
   // File tree state
   const [files, setFiles]               = useState<WorkspaceFile[]>([])
@@ -158,6 +165,15 @@ export default function ProjectPage() {
   const bottomRef = useRef<HTMLDivElement>(null)
   const inputRef  = useRef<HTMLTextAreaElement>(null)
   const monacoRef = useRef<any>(null)
+  const projectRef    = useRef<Project | null>(null)
+  const filesRef      = useRef<WorkspaceFile[]>([])
+  const activeFileRef = useRef<WorkspaceFile | null>(null)
+  const unsavedRef    = useRef<boolean>(false)
+
+  useEffect(() => { projectRef.current = project }, [project])
+  useEffect(() => { filesRef.current = files }, [files])
+  useEffect(() => { activeFileRef.current = activeFile }, [activeFile])
+  useEffect(() => { unsavedRef.current = unsaved }, [unsaved])
 
   // ── Resizable panels ────────────────────────────────────────────────────────
 
@@ -216,9 +232,20 @@ export default function ProjectPage() {
 
     return () => {
       const api2 = (window as any).electronAPI
-      if (api2?.isDesktop && project?.name) api2.stopFileWatcher(project.name)
+      if (api2?.isDesktop && projectRef.current?.name) api2.stopFileWatcher(projectRef.current.name)
     }
   }, [id])
+
+  // Sync to an available live model if the project's stored model is unavailable on the user's key
+  useEffect(() => {
+    if (!project || models.length === 0) return
+    const available = models.filter(m => m.available)
+    if (available.length > 0 && !available.some(m => m.id === myModel)) {
+      const fallback = available[0]
+      setMyModel(fallback.id)
+      api.patch(`/projects/${id}/model`, { model: fallback.id }).catch(() => {})
+    }
+  }, [project, models])
 
   // Auto-open terminal in Electron Desktop mode
   useEffect(() => {
@@ -312,7 +339,8 @@ export default function ProjectPage() {
 
     // ── Sync all files to disk so terminal can use them ──────────────
     const eAPI = (window as any).electronAPI
-    if (eAPI?.syncWriteAllFiles && project?.name) {
+    const projName = projectRef.current?.name
+    if (eAPI?.syncWriteAllFiles && projName) {
       // Need full content for each file — fetch individually for files missing content
       const filesWithContent = await Promise.all(
         fileList.map(async (f: any) => {
@@ -323,7 +351,7 @@ export default function ProjectPage() {
           } catch { return f }
         })
       )
-      eAPI.syncWriteAllFiles(project.name, filesWithContent).catch(() => {})
+      eAPI.syncWriteAllFiles(projName, filesWithContent).catch(() => {})
     }
   }
 
@@ -340,6 +368,17 @@ export default function ProjectPage() {
     setActiveFile({ ...f, content: r.data.content })
     setActiveContent(r.data.content)
     setUnsaved(false); setShowVersions(false)
+  }
+
+  async function openFileByPath(filename: string) {
+    let target = filesRef.current.find(f => f.filename === filename)
+    if (!target) {
+      await loadFiles()
+      target = filesRef.current.find(f => f.filename === filename)
+    }
+    if (target) {
+      await openFile(target)
+    }
   }
 
   async function saveFile() {
@@ -384,7 +423,7 @@ export default function ProjectPage() {
   // ── WebSocket ──────────────────────────────────────────────────────────────
   useEffect(() => {
     if (!id || !token) return
-    const wsUrl = `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/api/chat/ws/${id}?token=${token}`
+    const wsUrl = getWsUrl(`/chat/ws/${id}?token=${token}`)
     const ws = new WebSocket(wsUrl)
     wsRef.current = ws
     ws.onopen  = () => setConnected(true)
@@ -418,7 +457,7 @@ export default function ProjectPage() {
           if (r.data.action !== 'unchanged') {
             if (activeFile?.filename === data.filename && !unsaved) {
               loadFiles().then(() => {
-                const updatedFile = files.find(f => f.filename === data.filename)
+                const updatedFile = filesRef.current.find(f => f.filename === data.filename)
                 if (updatedFile) openFile(updatedFile)
               })
             } else { loadFiles() }
@@ -438,6 +477,40 @@ export default function ProjectPage() {
     return () => { offCreated(); offChanged(); offDeleted() }
   }, [id, activeFile?.filename, unsaved])
 
+  function upsertAgentRun(jobId: string, patch: Partial<AgentRun>, updater?: (prev: AgentRun) => AgentRun) {
+    setAgentRuns(prev => {
+      const existing: AgentRun = prev[jobId] || {
+        job_id: jobId,
+        goal: patch.goal || 'Autonomous task',
+        mode: patch.mode || 'agent',
+        status: 'running',
+        planSteps: [],
+        events: [],
+        createdFiles: [],
+        modifiedFiles: [],
+      }
+      const next = updater ? updater({ ...existing, ...patch }) : { ...existing, ...patch }
+      return { ...prev, [jobId]: next }
+    })
+  }
+
+  function ensureActivityMessage(jobId: string, username: string, ts: string) {
+    setMessages(prev => {
+      if (prev.some(m => m._activityJobId === jobId)) return prev
+      return [
+        ...prev,
+        {
+          id: `act-${jobId}`,
+          author_name: `${username || 'Yantrik'}'s Agent`,
+          content: '',
+          is_agent: true,
+          timestamp: ts,
+          _activityJobId: jobId,
+        },
+      ]
+    })
+  }
+
   function handleWsMessage(data: any) {
     const ts = data.timestamp || new Date().toISOString()
 
@@ -446,9 +519,244 @@ export default function ProjectPage() {
     if (data.type === 'system') {
       setMessages(prev => [...prev, { id: Date.now().toString(), author_name: 'system', content: data.content, is_agent: false, timestamp: ts, type: 'system' }]); return
     }
-    if (data.type === 'agent_thinking') {
-      setMessages(prev => [...prev, { id: `thinking-${data.username}-${Date.now()}`, author_name: `${data.username}'s Agent`, content: data.message, is_agent: true, timestamp: ts, type: 'thinking' }]); return
+
+    // ── Desktop PTY command bridge from backend autonomous agent ──────────
+    if (data.type === 'terminal_exec_request') {
+      const eAPI = (window as any).electronAPI
+      const execId = data.exec_id
+      const jobId = data.job_id
+      setShowTerminal(true)
+      if (!eAPI?.ptyExec) {
+        wsRef.current?.send(JSON.stringify({
+          type: 'terminal_exec_result',
+          exec_id: execId,
+          exit_code: 1,
+          stdout: '',
+          stderr: 'Desktop PTY execution API unavailable in this window.',
+          timed_out: false,
+        }))
+        return
+      }
+      const offChunk = eAPI.onPtyExecChunk?.((chunkData: { execId: string; chunk: string }) => {
+        if (chunkData.execId === execId && wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({
+            type: 'terminal_exec_chunk',
+            job_id: jobId,
+            exec_id: execId,
+            chunk: chunkData.chunk,
+          }))
+        }
+      })
+      eAPI.ptyExec({
+        execId,
+        projectId: id,
+        projectName: projectRef.current?.name,
+        command: data.command,
+        workingDirectory: data.working_directory || '',
+        timeoutSeconds: data.timeout_seconds || 25,
+      }).then((res: any) => {
+        offChunk?.()
+        wsRef.current?.send(JSON.stringify({
+          type: 'terminal_exec_result',
+          exec_id: execId,
+          exit_code: res.exit_code ?? 1,
+          stdout: res.stdout || '',
+          stderr: res.stderr || '',
+          timed_out: Boolean(res.timed_out),
+        }))
+      }).catch((err: any) => {
+        offChunk?.()
+        wsRef.current?.send(JSON.stringify({
+          type: 'terminal_exec_result',
+          exec_id: execId,
+          exit_code: 1,
+          stdout: '',
+          stderr: err?.message || 'Desktop PTY exec failed',
+          timed_out: false,
+        }))
+      })
+      return
     }
+
+    // ── Autonomous Agent Activity Events ──────────────────────────────────
+    if (data.job_id && [
+      'agent_thinking', 'plan_created', 'tool_call_started',
+      'file_read', 'file_created', 'file_modified',
+      'command_started', 'command_output', 'test_started', 'test_completed',
+      'error_detected', 'correction_started', 'approval_required', 'approval_resolved',
+      'task_completed', 'task_failed',
+    ].includes(data.type)) {
+      const jobId = data.job_id as string
+      ensureActivityMessage(jobId, data.username, ts)
+
+      if (data.type === 'agent_thinking') {
+        upsertAgentRun(jobId, { mode: data.mode || 'agent', status: 'running', thinkingText: data.message })
+        return
+      }
+      if (data.type === 'plan_created') {
+        upsertAgentRun(jobId, {
+          goal: data.goal,
+          mode: data.mode || 'agent',
+          planSteps: data.steps || [],
+          thinkingText: 'Executing plan...',
+        })
+        return
+      }
+      if (data.type === 'approval_required') {
+        upsertAgentRun(jobId, {
+          status: 'awaiting_approval',
+          thinkingText: `Waiting for approval: ${data.action_type}`,
+          pendingApproval: {
+            approval_id: data.approval_id,
+            action_type: data.action_type,
+            tool: data.tool,
+            arguments: data.arguments || {},
+            reason: data.reason,
+            risk_level: data.risk_level || 'high',
+          },
+        }, prev => ({
+          ...prev,
+          events: [...prev.events, {
+            id: `${Date.now()}-${Math.random()}`,
+            type: data.type,
+            timestamp: ts,
+            label: `Approval required: ${data.tool}`,
+            detail: data.reason,
+          }],
+        }))
+        return
+      }
+      if (data.type === 'approval_resolved') {
+        upsertAgentRun(jobId, {
+          status: 'running',
+          pendingApproval: null,
+          thinkingText: data.status === 'approved' ? 'Approval granted — continuing...' : 'Action rejected — adapting plan...',
+        })
+        return
+      }
+      if (data.type === 'file_created' || data.type === 'file_modified') {
+        loadFiles()
+        loadPendingDiffs()
+        const eAPI = (window as any).electronAPI
+        if (eAPI?.writeFile && projectRef.current?.name && data.path && typeof data.content === 'string' && !data.deleted) {
+          eAPI.writeFile(projectRef.current.name, data.path, data.content).catch(() => {})
+        }
+        if (data.deleted && eAPI?.deleteFile && projectRef.current?.name && data.path) {
+          eAPI.deleteFile(projectRef.current.name, data.path).catch(() => {})
+        }
+        if (!data.deleted && typeof data.content === 'string') {
+          if (activeFileRef.current?.filename === data.path && !unsavedRef.current) {
+            setActiveContent(data.content)
+          } else if (!activeFileRef.current && data.file_id && data.path) {
+            setActiveFile({ id: data.file_id, filename: data.path, language: data.language || 'plaintext', content: data.content })
+            setActiveContent(data.content)
+            setUnsaved(false)
+          }
+        } else if (data.deleted && activeFileRef.current?.filename === data.path) {
+          setActiveFile(null); setActiveContent(''); setUnsaved(false)
+        }
+        upsertAgentRun(jobId, {}, prev => ({
+          ...prev,
+          createdFiles: data.type === 'file_created' && data.path && !prev.createdFiles.includes(data.path)
+            ? [...prev.createdFiles, data.path] : prev.createdFiles,
+          modifiedFiles: data.type === 'file_modified' && data.path && !prev.modifiedFiles.includes(data.path)
+            ? [...prev.modifiedFiles, data.path] : prev.modifiedFiles,
+          events: [...prev.events, {
+            id: `${Date.now()}-${Math.random()}`,
+            type: data.type,
+            timestamp: ts,
+            label: data.deleted ? `Deleted ${data.path}` : (data.type === 'file_created' ? `Created ${data.path}` : `Modified ${data.path}`),
+            path: data.deleted ? undefined : data.path,
+            detail: data.syntax_error ? `Syntax note: ${data.syntax_error}` : (data.lines_added !== undefined ? `+${data.lines_added} / -${data.lines_removed}` : undefined),
+          }],
+        }))
+        return
+      }
+      if (data.type === 'command_output' && data.is_chunk) {
+        return
+      }
+      if (data.type === 'task_completed') {
+        loadFiles()
+        loadPendingDiffs()
+        upsertAgentRun(jobId, {
+          status: 'done',
+          thinkingText: undefined,
+          pendingApproval: null,
+          summary: data.summary,
+          createdFiles: data.created_files || [],
+          modifiedFiles: data.modified_files || [],
+        }, prev => ({
+          ...prev,
+          planSteps: prev.planSteps.map(s => ({ ...s, status: 'done' })),
+          events: [...prev.events, {
+            id: `${Date.now()}-${Math.random()}`,
+            type: 'task_completed',
+            timestamp: ts,
+            label: `Completed (${data.tool_calls_count || 0} tool actions)`,
+          }],
+        }))
+        return
+      }
+      if (data.type === 'task_failed') {
+        upsertAgentRun(jobId, {
+          status: data.cancelled ? 'cancelled' : 'failed',
+          thinkingText: undefined,
+          pendingApproval: null,
+          error: data.reason,
+        }, prev => ({
+          ...prev,
+          events: [...prev.events, {
+            id: `${Date.now()}-${Math.random()}`,
+            type: 'task_failed',
+            timestamp: ts,
+            label: data.cancelled ? 'Task cancelled' : 'Task failed',
+            detail: data.reason,
+          }],
+        }))
+        return
+      }
+
+      const toolPath = data.arguments?.path || data.arguments?.working_directory || ''
+      const toolLabelMap: Record<string, string> = {
+        inspect_project: 'Inspecting project structure',
+        list_files: `Listing files${toolPath ? ` in ${toolPath}` : ''}`,
+        read_file: `Reading ${toolPath}`,
+        create_file: `Creating ${toolPath}`,
+        edit_file: `Editing ${toolPath}`,
+        delete_file: `Preparing to delete ${toolPath}`,
+        search_files: `Searching for "${data.arguments?.query || ''}"`,
+        run_command: `Preparing command: ${data.arguments?.command || ''}`,
+        run_tests: `Preparing tests${data.arguments?.command ? `: ${data.arguments.command}` : ''}`,
+        get_terminal_output: `Checking terminal output (${data.arguments?.session_id || ''})`,
+        get_file_diff: `Inspecting diff for ${toolPath}`,
+      }
+      const labelMap: Record<string, string> = {
+        tool_call_started: toolLabelMap[data.tool] || `Running tool: ${data.tool}`,
+        file_read: `Read ${data.path}`,
+        command_started: `Executing: ${data.command}`,
+        command_output: `Command exited (${data.exit_code ?? '?'})`,
+        test_started: `Running tests: ${data.command}`,
+        test_completed: data.passed ? `Tests passed (${data.command})` : `Tests failed (${data.command})`,
+        error_detected: `Error detected`,
+        correction_started: data.message || `Diagnosing & fixing ${data.path || ''}`,
+      }
+      upsertAgentRun(jobId, {}, prev => ({
+        ...prev,
+        events: [...prev.events, {
+          id: `${Date.now()}-${Math.random()}`,
+          type: data.type,
+          timestamp: ts,
+          label: labelMap[data.type] || data.type,
+          path: data.path,
+          command: data.command,
+          output: data.output,
+          detail: data.error || (data.tool === 'search_files' ? `Query: ${data.arguments?.query || ''}` : undefined),
+          ok: data.ok,
+        }],
+      }))
+      return
+    }
+
     if (data.type === 'agent_plan') {
       const steps: Step[] = data.steps.map((s: any) => ({ step_number: s.step_number, action: s.action, target_file: s.target_file, status: 'pending' }))
       setActiveJobs(prev => ({ ...prev, [data.job_id]: { goal: data.goal, steps } }))
@@ -470,10 +778,8 @@ export default function ProjectPage() {
         const job = prev[data.job_id]; if (!job) return prev
         return { ...prev, [data.job_id]: { ...job, steps: job.steps.map(s => s.step_number === data.step_number ? { ...s, status: data.status, output: data.output, diff_id: data.diff_id, lines_added: data.lines_added, lines_removed: data.lines_removed, risk_level: data.risk_level, error: data.error } : s) } }
       })
-      // Refresh file tree whenever a create/modify step completes
       if (data.status === 'done' && data.action !== 'explain') {
         loadFiles()
-        // ── Sync the specific file to disk immediately ────────────────
         const eAPI = (window as any).electronAPI
         if (eAPI?.writeFile && project?.name && data.target_file && data.new_content) {
           eAPI.writeFile(project.name, data.target_file, data.new_content).catch(() => {})
@@ -483,17 +789,23 @@ export default function ProjectPage() {
       return
     }
     if (data.type === 'agent_job_done') {
-      loadFiles()          // Final sync — ensure all agent-created files appear
-      loadPendingDiffs()   // Sync diffs too
+      loadFiles()
+      loadPendingDiffs()
       setTimeout(() => setActiveJobs(prev => { const n = { ...prev }; delete n[data.job_id]; return n }), 30000); return
     }
     if (data.type === 'file_accepted') {
       loadFiles(); loadPendingDiffs()
-      if (activeFile?.filename === data.filename) { setActiveContent(data.content || ''); setUnsaved(false) }; return
+      if (activeFileRef.current?.filename === data.filename) { setActiveContent(data.content || ''); setUnsaved(false) }; return
     }
-    if (data.type === 'file_rejected') { loadPendingDiffs(); return }
+    if (data.type === 'file_rejected') {
+      loadFiles(); loadPendingDiffs()
+      if (data.reverted && activeFileRef.current?.filename === data.filename) {
+        if (data.content) { setActiveContent(data.content); setUnsaved(false) }
+        else { setActiveFile(null); setActiveContent(''); setUnsaved(false) }
+      }
+      return
+    }
     if (data.type === 'memory_update') {
-      // Upsert YANTRIK_MEMORY.md in local files state so the editor reflects it
       setFiles(prev => {
         const exists = prev.find(f => f.filename === data.filename)
         if (exists) return prev.map(f => f.filename === data.filename ? { ...f, content: data.content } : f)
@@ -507,13 +819,48 @@ export default function ProjectPage() {
     }
   }
 
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [messages, agentTyping])
+  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [messages, agentTyping, agentRuns])
 
   function sendMessage() {
     const content = input.trim()
     if (!content || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return
-    wsRef.current.send(JSON.stringify({ type: 'message', content }))
+    const isDesktop = Boolean((window as any).electronAPI?.isDesktop)
+    wsRef.current.send(JSON.stringify({
+      type: 'message',
+      content,
+      mode: agentMode,
+      invoke_agent: agentMode !== 'chat',
+      client_context: { is_desktop: isDesktop },
+    }))
     setInput(''); inputRef.current?.focus()
+  }
+
+  async function cancelAgentJob(jobId: string) {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'cancel_agent_job', job_id: jobId }))
+    }
+    if (id) {
+      api.post(`/projects/${id}/jobs/${jobId}/cancel`).catch(() => {})
+    }
+  }
+
+  async function resolveApproval(approvalId: string, approved: boolean) {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'agent_approval_response', approval_id: approvalId, approved }))
+    } else if (id) {
+      await api.post(`/projects/${id}/approvals/${approvalId}/resolve`, { approved }).catch(() => {})
+    }
+  }
+
+  async function toggleJobHistory() {
+    const next = !showJobHistory
+    setShowJobHistory(next)
+    if (next && id) {
+      try {
+        const r = await api.get(`/projects/${id}/jobs`)
+        setJobHistory(r.data || [])
+      } catch {}
+    }
   }
 
   function handleKey(e: React.KeyboardEvent) {
@@ -525,13 +872,86 @@ export default function ProjectPage() {
     await api.patch(`/projects/${id}/model`, { model })
   }
 
+  function renderModelSelector(showIcon = false) {
+    const availableModels = models.filter(m => m.available)
+    const hasCurrentInList = availableModels.some(m => m.id === myModel)
+    const labels: Record<string, string> = {
+      groq: '⚡ Groq (Fast)',
+      openai: '🟢 OpenAI',
+      anthropic: '🟣 Anthropic',
+      google: '🔵 Google',
+      ollama: '🖥️ Ollama (Local)',
+    }
+
+    return (
+      <>
+        <div style={{
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+          fontFamily: 'var(--font-mono)', fontWeight: 700,
+          color: 'var(--text-dim)', fontSize: 11, marginBottom: 6
+        }}>
+          <span>
+            {showIcon && <Bot size={11} style={{ display: 'inline', marginRight: 4 }} />}
+            MY MODEL
+          </span>
+          <button
+            onClick={fetchModels}
+            disabled={modelsLoading}
+            title="Refresh available models"
+            style={{
+              background: 'none', border: 'none', cursor: 'pointer',
+              color: 'var(--text-dim)', padding: 2, opacity: modelsLoading ? 0.5 : 1,
+              fontSize: 11,
+            }}
+          >
+            {modelsLoading ? '⏳' : '↻'}
+          </button>
+        </div>
+        <select
+          value={myModel}
+          onChange={e => updateModel(e.target.value)}
+          style={{
+            width: '100%', background: 'var(--bg3)', border: '1px solid var(--border)',
+            borderRadius: 6, padding: '6px 8px', color: 'var(--text)', fontSize: 12,
+            fontFamily: 'var(--font-mono)', outline: 'none', cursor: 'pointer',
+          }}
+        >
+          {!hasCurrentInList && (
+            <option value={myModel}>{modelName(myModel, models)}</option>
+          )}
+          {(['groq', 'openai', 'anthropic', 'google', 'ollama'] as const).map(provider => {
+            const providerModels = availableModels.filter(m => m.provider === provider)
+            if (providerModels.length === 0) return null
+            return (
+              <optgroup key={provider} label={labels[provider]}>
+                {providerModels.map(m => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}{(m as any).source === 'live' ? ' ✓' : ''}
+                  </option>
+                ))}
+              </optgroup>
+            )
+          })}
+        </select>
+        <div style={{ fontSize: 10, color: 'var(--text-dim)', marginTop: 4, fontFamily: 'var(--font-mono)' }}>
+          {modelsLoading
+            ? 'Fetching from APIs...'
+            : modelsSource === 'live'
+              ? `${availableModels.length} models available`
+              : 'Add API keys in Profile to unlock more models'
+          }
+        </div>
+      </>
+    )
+  }
+
   function copyInvite() {
     if (project) { navigator.clipboard.writeText(project.invite_code); setCopied(true); setTimeout(() => setCopied(false), 2000) }
   }
 
   async function downloadProject() {
     if (!project || !token) return
-    const res = await fetch(`/api/projects/${id}/download`, { headers: { Authorization: `Bearer ${token}` } })
+    const res = await fetch(`${API_BASE_URL}/projects/${id}/download`, { headers: { Authorization: `Bearer ${token}` } })
     if (!res.ok) return
     const blob = await res.blob()
     const url  = URL.createObjectURL(blob)
@@ -563,9 +983,28 @@ export default function ProjectPage() {
     if (!id) return
     setDiffLoading(diffId)
     try {
-      await api.post(`/projects/${id}/diffs/${diffId}/reject`)
-      wsRef.current?.send(JSON.stringify({ type: 'diff_rejected', diff_id: diffId, filename: pendingDiffs.find(d => d.id === diffId)?.filename }))
+      const r = await api.post(`/projects/${id}/diffs/${diffId}/reject`)
+      const targetFilename = pendingDiffs.find(d => d.id === diffId)?.filename
+      wsRef.current?.send(JSON.stringify({
+        type: 'diff_rejected',
+        diff_id: diffId,
+        filename: targetFilename,
+        reverted: r.data?.reverted,
+        content: r.data?.content || '',
+      }))
       setPendingDiffs(prev => prev.filter(d => d.id !== diffId))
+      if (r.data?.reverted) {
+        await loadFiles()
+        if (activeFile?.filename === targetFilename) {
+          if (r.data.content) { setActiveContent(r.data.content); setUnsaved(false) }
+          else { setActiveFile(null); setActiveContent(''); setUnsaved(false) }
+        }
+        const eAPI = (window as any).electronAPI
+        if (eAPI?.isDesktop && project?.name && targetFilename) {
+          if (r.data.content) eAPI.writeFile(project.name, targetFilename, r.data.content).catch(() => {})
+          else eAPI.deleteFile(project.name, targetFilename).catch(() => {})
+        }
+      }
       if (reviewDiffId === diffId) setReviewDiffId(null)
     } finally { setDiffLoading(null) }
   }
@@ -625,45 +1064,7 @@ export default function ProjectPage() {
               </div>
             ))}
             <div style={{ marginTop: 16, borderTop: '1px solid var(--border)', paddingTop: 12 }}>
-              <div style={{
-                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                fontFamily: 'var(--font-mono)', fontWeight: 700,
-                color: 'var(--text-dim)', fontSize: 11, marginBottom: 6
-              }}>
-                <span><Bot size={11} style={{ display: 'inline', marginRight: 4 }} /> MY MODEL</span>
-                <button
-                  onClick={fetchModels}
-                  disabled={modelsLoading}
-                  title="Refresh available models"
-                  style={{
-                    background: 'none', border: 'none', cursor: 'pointer',
-                    color: 'var(--text-dim)', padding: 2, opacity: modelsLoading ? 0.5 : 1,
-                    fontSize: 11,
-                  }}
-                >
-                  {modelsLoading ? '⏳' : '↻'}
-                </button>
-              </div>
-              <select value={myModel} onChange={e => updateModel(e.target.value)} style={{ width: '100%', background: 'var(--bg3)', border: '1px solid var(--border)', borderRadius: 6, padding: '6px 8px', color: 'var(--text)', fontSize: 12, fontFamily: 'var(--font-mono)', outline: 'none', cursor: 'pointer' }}>
-                {(['groq', 'openai', 'anthropic', 'google', 'ollama'] as const).map(provider => {
-                  const providerModels = models.filter(m => m.provider === provider && m.available)
-                  if (providerModels.length === 0) return null
-                  const labels: Record<string, string> = { groq: '⚡ Groq (Fast)', openai: '🟢 OpenAI', anthropic: '🟣 Anthropic', google: '🔵 Google', ollama: '🖥️ Ollama (Local)' }
-                  return (
-                    <optgroup key={provider} label={labels[provider]}>
-                      {providerModels.map(m => <option key={m.id} value={m.id}>{m.name}{(m as any).source === 'live' ? ' ✓' : ''}</option>)}
-                    </optgroup>
-                  )
-                })}
-              </select>
-              <div style={{ fontSize: 10, color: 'var(--text-dim)', marginTop: 4, fontFamily: 'var(--font-mono)' }}>
-                {modelsLoading
-                  ? 'Fetching from APIs...'
-                  : modelsSource === 'live'
-                    ? `${models.filter(m => m.available).length} models available`
-                    : 'Add API keys in Profile to unlock more models'
-                }
-              </div>
+              {renderModelSelector(true)}
             </div>
           </div>
         )}
@@ -677,45 +1078,7 @@ export default function ProjectPage() {
               </div>
             ))}
             <div style={{ marginTop: 14 }}>
-              <div style={{
-                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                fontFamily: 'var(--font-mono)', fontWeight: 700,
-                color: 'var(--text-dim)', fontSize: 11, marginBottom: 6
-              }}>
-                <span>MY MODEL</span>
-                <button
-                  onClick={fetchModels}
-                  disabled={modelsLoading}
-                  title="Refresh available models"
-                  style={{
-                    background: 'none', border: 'none', cursor: 'pointer',
-                    color: 'var(--text-dim)', padding: 2, opacity: modelsLoading ? 0.5 : 1,
-                    fontSize: 11,
-                  }}
-                >
-                  {modelsLoading ? '⏳' : '↻'}
-                </button>
-              </div>
-              <select value={myModel} onChange={e => updateModel(e.target.value)} style={{ width: '100%', background: 'var(--bg3)', border: '1px solid var(--border)', borderRadius: 6, padding: '6px 8px', color: 'var(--text)', fontSize: 12, fontFamily: 'var(--font-mono)', outline: 'none', cursor: 'pointer' }}>
-                {(['groq', 'openai', 'anthropic', 'google', 'ollama'] as const).map(provider => {
-                  const providerModels = models.filter(m => m.provider === provider && m.available)
-                  if (providerModels.length === 0) return null
-                  const labels: Record<string, string> = { groq: '⚡ Groq (Fast)', openai: '🟢 OpenAI', anthropic: '🟣 Anthropic', google: '🔵 Google', ollama: '🖥️ Ollama (Local)' }
-                  return (
-                    <optgroup key={provider} label={labels[provider]}>
-                      {providerModels.map(m => <option key={m.id} value={m.id}>{m.name}{(m as any).source === 'live' ? ' ✓' : ''}</option>)}
-                    </optgroup>
-                  )
-                })}
-              </select>
-              <div style={{ fontSize: 10, color: 'var(--text-dim)', marginTop: 4, fontFamily: 'var(--font-mono)' }}>
-                {modelsLoading
-                  ? 'Fetching from APIs...'
-                  : modelsSource === 'live'
-                    ? `${models.filter(m => m.available).length} models available`
-                    : 'Add API keys in Profile to unlock more models'
-                }
-              </div>
+              {renderModelSelector(false)}
             </div>
           </div>
         )}
@@ -752,10 +1115,6 @@ export default function ProjectPage() {
               <span style={{ fontSize: 10, color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
                 {fileLimits.file_count}/{fileLimits.max_files} files · {fileLimits.max_kb}KB max · <span style={{ color: fileLimits.tier === 'free' ? 'var(--accent)' : 'var(--green)', fontWeight: 700 }}>{fileLimits.tier}</span>
               </span>
-              {/* DISABLED — testing/friends phase: no upgrade prompts */}
-              {false && fileLimits.tier === 'free' && (
-                <a href="/profile" style={{ fontSize: 10, color: 'var(--accent)', fontFamily: 'var(--font-mono)', textDecoration: 'none' }}>upgrade ↗</a>
-              )}
             </div>
             <div style={{ height: 3, background: 'var(--bg3)', borderRadius: 2, overflow: 'hidden' }}>
               <div style={{
@@ -948,13 +1307,51 @@ export default function ProjectPage() {
       <div style={{ width: chat.size, background: 'var(--bg1)', display: 'flex', flexDirection: 'column', flexShrink: 0, overflow: 'hidden' }}>
 
         {/* Chat header */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 16px', borderBottom: '1px solid var(--border)', flexShrink: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <div style={{ width: 7, height: 7, borderRadius: '50%', background: connected ? 'var(--green)' : 'var(--red)' }} />
-            <span style={{ fontWeight: 700, fontSize: 14 }}># {project?.name || '...'}</span>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', borderBottom: '1px solid var(--border)', flexShrink: 0, gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <div style={{ width: 7, height: 7, borderRadius: '50%', background: connected ? 'var(--green)' : 'var(--red)', flexShrink: 0 }} />
+            <span style={{ fontWeight: 700, fontSize: 14, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}># {project?.name || '...'}</span>
           </div>
-          <span style={{ fontSize: 11, color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>{connected ? 'live' : 'offline'}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            <button
+              onClick={toggleJobHistory}
+              title="Execution History"
+              style={{
+                display: 'inline-flex', alignItems: 'center', gap: 4,
+                background: showJobHistory ? 'var(--accent-dim)' : 'var(--bg2)',
+                border: `1px solid ${showJobHistory ? 'var(--accent)' : 'var(--border)'}`,
+                color: showJobHistory ? 'var(--accent)' : 'var(--text-muted)',
+                borderRadius: 5, padding: '3px 7px', fontSize: 10, fontFamily: 'var(--font-mono)', cursor: 'pointer',
+              }}
+            >
+              <History size={11} /> History
+            </button>
+            <span style={{ fontSize: 11, color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>{connected ? 'live' : 'offline'}</span>
+          </div>
         </div>
+
+        {/* Execution History Drawer */}
+        {showJobHistory && (
+          <div style={{ maxHeight: 200, overflowY: 'auto', borderBottom: '1px solid var(--border)', background: 'var(--bg2)', padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: 6, flexShrink: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 10, fontFamily: 'var(--font-mono)', fontWeight: 700, color: 'var(--text-dim)' }}>
+              <span>RECENT AGENT RUNS ({jobHistory.length})</span>
+              <button onClick={() => setShowJobHistory(false)} style={{ background: 'none', border: 'none', color: 'var(--text-dim)', cursor: 'pointer', padding: 0 }}><X size={12} /></button>
+            </div>
+            {jobHistory.length === 0 ? (
+              <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>No execution runs yet.</div>
+            ) : (
+              jobHistory.map(j => (
+                <div key={j.id} style={{ background: 'var(--bg1)', border: '1px solid var(--border)', borderRadius: 6, padding: '6px 8px', fontSize: 11 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 9, padding: '1px 4px', borderRadius: 3, background: 'var(--bg3)', color: 'var(--text-muted)', textTransform: 'uppercase' }}>{j.mode || 'agent'}</span>
+                    <span style={{ fontWeight: 600, color: 'var(--text)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{j.instruction}</span>
+                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: j.status === 'done' ? 'var(--green)' : j.status === 'failed' ? 'var(--red)' : 'var(--amber)' }}>{j.status}</span>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
 
         {/* No API key banner */}
         {noKeyBanner && (
@@ -1013,6 +1410,20 @@ export default function ProjectPage() {
                 </div>
               )
             }
+            if (msg._activityJobId) {
+              const run = agentRuns[msg._activityJobId]
+              if (!run) return null
+              return (
+                <AgentActivityPanel
+                  key={msg.id}
+                  run={run}
+                  onOpenFile={openFileByPath}
+                  onCancel={cancelAgentJob}
+                  onResolveApproval={resolveApproval}
+                  onOpenDiffs={() => setShowDiffPanel(true)}
+                />
+              )
+            }
             if (msg._planMsg) {
               const { job_id, goal, username, avatarColor } = msg._planMsg
               const liveJob = activeJobs[job_id]
@@ -1052,6 +1463,28 @@ export default function ProjectPage() {
                   </div>
                   <div style={{ fontSize: 13, lineHeight: 1.55, color: 'var(--text)', whiteSpace: 'pre-wrap', wordBreak: 'break-word', ...(msg.is_agent ? { background: 'var(--bg2)', border: '1px solid #bc8cff22', borderRadius: 7, padding: '8px 12px' } : {}) }}>
                     {msg.is_agent ? renderMarkdown(msg.content) : msg.content}
+                    {msg.is_agent && ((msg.created_files?.length || 0) > 0 || (msg.modified_files?.length || 0) > 0) && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
+                        {Array.from(new Set([...(msg.created_files || []), ...(msg.modified_files || [])])).map(fp => (
+                          <button
+                            key={fp}
+                            onClick={() => openFileByPath(fp)}
+                            style={{
+                              background: 'rgba(45,212,191,0.1)',
+                              border: '1px solid rgba(45,212,191,0.28)',
+                              color: 'var(--teal)',
+                              borderRadius: 5,
+                              padding: '2px 7px',
+                              fontSize: 11,
+                              fontFamily: 'var(--font-mono)',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {fp}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1076,6 +1509,42 @@ export default function ProjectPage() {
 
         {/* Chat input */}
         <div style={{ display: 'flex', flexDirection: 'column', borderTop: '1px solid var(--border)', background: 'var(--bg1)', flexShrink: 0 }}>
+          {/* Prominent Agent / Ask / Team Chat Mode Switcher */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '7px 12px 0', gap: 6 }}>
+            <div style={{ display: 'inline-flex', background: 'var(--bg2)', border: '1px solid var(--border)', borderRadius: 7, padding: 2, gap: 2 }}>
+              {([
+                { id: 'agent', label: '⚡ Agent', desc: 'Autonomous coding' },
+                { id: 'ask', label: '💬 Ask', desc: 'Read-only Q&A' },
+                { id: 'chat', label: '👥 Chat', desc: 'Team chat' },
+              ] as const).map(m => {
+                const active = agentMode === m.id
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setAgentMode(m.id)}
+                    title={m.desc}
+                    style={{
+                      background: active ? (m.id === 'agent' ? 'var(--accent)' : 'var(--bg3)') : 'transparent',
+                      color: active ? (m.id === 'agent' ? '#000' : 'var(--text)') : 'var(--text-dim)',
+                      border: 'none',
+                      borderRadius: 5,
+                      padding: '3px 9px',
+                      fontSize: 11,
+                      fontWeight: active ? 700 : 500,
+                      fontFamily: 'var(--font-mono)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {m.label}
+                  </button>
+                )
+              })}
+            </div>
+            <span style={{ fontSize: 10, color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}>
+              {agentMode === 'agent' ? 'Can edit & run' : agentMode === 'ask' ? 'Read-only' : 'Team only'}
+            </span>
+          </div>
           {noKeyBanner && (
             <div style={{ padding: '6px 12px 0' }}>
               <button
@@ -1089,15 +1558,21 @@ export default function ProjectPage() {
           <div style={{ display: 'flex', alignItems: 'flex-end', gap: 8, padding: 12 }}>
             <button
               style={{ background: 'var(--accent-dim)', border: '1px solid var(--accent)44', borderRadius: 7, padding: '8px', cursor: 'pointer', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-              title="Invoke agent"
-              onClick={() => { setInput(p => p + '@agent '); inputRef.current?.focus() }}
+              title="Switch to Agent Mode"
+              onClick={() => { setAgentMode('agent'); inputRef.current?.focus() }}
             >
               <Zap size={14} color="var(--accent)" />
             </button>
             <textarea
               ref={inputRef}
               style={{ flex: 1, background: 'var(--bg2)', border: '1px solid var(--border)', borderRadius: 7, padding: '8px 12px', color: 'var(--text)', fontSize: 13, resize: 'none', outline: 'none', fontFamily: 'var(--font-display)', lineHeight: 1.5, maxHeight: 140, transition: 'border-color 0.15s' }}
-              placeholder={`Message or @agent create file.py...`}
+              placeholder={
+                agentMode === 'agent'
+                  ? 'Describe a coding task (e.g. Build a digital clock app in Python)...'
+                  : agentMode === 'ask'
+                    ? 'Ask a question about this codebase (read-only)...'
+                    : 'Message teammates (or type @agent ...)'
+              }
               value={input}
               onChange={e => setInput(e.target.value)}
               onKeyDown={handleKey}

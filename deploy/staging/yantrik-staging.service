@@ -1,0 +1,32 @@
+# Yantrik Staging Backend — systemd Service Unit
+# Install to: /etc/systemd/system/yantrik-staging.service
+# Keep completely isolated from any production service or port (uses :8001, not :8000).
+#
+# IMPORTANT: Keep --workers 1 because ConnectionManager and AgentRuntimeRegistry
+# maintain active WebSocket rooms and asyncio approval/cancel Futures in process memory.
+
+[Unit]
+Description=Yantrik Staging FastAPI Backend (api-staging.yantrik.codes)
+After=network.target
+
+[Service]
+Type=simple
+User=yantrik
+Group=yantrik
+WorkingDirectory=/opt/yantrik-staging/backend
+EnvironmentFile=/opt/yantrik-staging/backend/.env
+ExecStart=/opt/yantrik-staging/backend/venv/bin/uvicorn main:app --host 127.0.0.1 --port 8001 --workers 1 --proxy-headers --forwarded-allow-ips=127.0.0.1
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=yantrik-staging
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/yantrik-staging /var/lib/yantrik-staging
+
+[Install]
+WantedBy=multi-user.target

@@ -15,7 +15,7 @@ interface BillingStatus {
   byok_enabled: boolean
   ollama_enabled: boolean
   country: string
-  gateway: 'razorpay' | 'stripe'
+  gateway: 'razorpay' | 'stripe' | 'none'
   currency: string
   symbol: string
   razorpay_key_id: string | null
@@ -310,7 +310,12 @@ export default function ProfilePage() {
                 </div>
               ))}
             </div>
-            {billing && !(billing.razorpay_key_id || billing.stripe_pub_key) && (
+            {billing && billing.gateway === 'none' && (
+              <div style={S.notice}>
+                ✓ <strong>Self-Hosted / Free Window Active</strong> — All model tiers (Groq, BYOK, Ollama) are unlocked. Payment gateway integration is disabled.
+              </div>
+            )}
+            {billing && billing.gateway !== 'none' && !(billing.razorpay_key_id || billing.stripe_pub_key) && (
               <div style={S.notice}>
                 ⚠️ Payment not configured yet. Add gateway keys to <code style={S.code}>.env</code>
                 {billing.country === 'IN'
@@ -318,7 +323,7 @@ export default function ProfilePage() {
                   : <> — needs <code style={S.code}>STRIPE_SECRET_KEY</code> + <code style={S.code}>STRIPE_PUBLISHABLE_KEY</code></>}
               </div>
             )}
-            {billing && (
+            {billing && billing.gateway !== 'none' && (
               <div style={{ fontSize: 11, color: 'var(--text-dim)', fontFamily: 'var(--font-mono)', marginTop: 6 }}>
                 📍 Detected: {billing.country === 'IN' ? '🇮🇳 India' : `🌍 ${billing.country}`} — paying in {billing.currency} via {billing.gateway}
               </div>

@@ -13,11 +13,11 @@
 'use strict'
 
 const { app, BrowserWindow, ipcMain, shell, dialog, session, Menu } = require('electron')
-const path   = require('path')
+const path = require('path')
 const { spawn, execFile } = require('child_process')
-const http   = require('http')
-const fs     = require('fs')
-const pty    = require('node-pty')
+const http = require('http')
+const fs = require('fs')
+const pty = require('node-pty')
 
 // File sync — registers IPC handlers for local filesystem mirroring
 const fileSync = require('./file-sync')
@@ -25,17 +25,18 @@ const fileSync = require('./file-sync')
 // ── Config ────────────────────────────────────────────────────────────────────
 
 const BACKEND_PORT = 8000
-const BACKEND_URL  = `http://localhost:${BACKEND_PORT}`
-const IS_DEV       = process.env.NODE_ENV === 'development' || !app.isPackaged
+const BACKEND_URL = `http://localhost:${BACKEND_PORT}`
+const IS_DEV = process.env.NODE_ENV === 'development' || !app.isPackaged
 const FRONTEND_URL = IS_DEV
   ? 'http://localhost:3000'          // Vite dev server
   : `${BACKEND_URL}`                 // FastAPI serves built dist
 
 // ── State ─────────────────────────────────────────────────────────────────────
 
-let mainWindow   = null
-let backendProc  = null
+let mainWindow = null
+let backendProc = null
 let ptyProcesses = {}   // projectId → node-pty instance
+let agentPtyProcs = {}  // execId → node-pty instance for autonomous agent commands
 
 // ── Backend resolution ────────────────────────────────────────────────────────
 
@@ -46,14 +47,19 @@ let ptyProcesses = {}   // projectId → node-pty instance
  */
 function resolveBackend() {
   if (IS_DEV) {
-    const repoRoot   = path.resolve(__dirname, '..')
+    const repoRoot = path.resolve(__dirname, '..')
     const backendDir = path.join(repoRoot, 'backend')
-    const python     = process.platform === 'win32' ? 'python' : 'python3'
+    const venvPython = process.platform === 'win32'
+      ? path.join(backendDir, 'venv', 'Scripts', 'python.exe')
+      : path.join(backendDir, 'venv', 'bin', 'python')
+    const python = fs.existsSync(venvPython)
+      ? venvPython
+      : (process.platform === 'win32' ? 'python' : 'python3')
     return { python, backendDir }
   }
 
   // Packaged: resources/backend/ and resources/python/
-  const resources  = process.resourcesPath
+  const resources = process.resourcesPath
   const backendDir = path.join(resources, 'backend')
   const bundledPython = process.platform === 'win32'
     ? path.join(resources, 'python', 'python.exe')
@@ -78,11 +84,11 @@ function startBackend() {
     PORT: String(BACKEND_PORT),
   }
 
+  const useShell = process.platform === 'win32' && !path.isAbsolute(python)
   backendProc = spawn(python, ['-m', 'uvicorn', 'main:app', '--host', '127.0.0.1', '--port', String(BACKEND_PORT)], {
     cwd: backendDir,
     env,
-    // Windows needs shell: true for python to resolve
-    shell: process.platform === 'win32',
+    shell: useShell,
   })
 
   backendProc.stdout.on('data', d => process.stdout.write(`[backend] ${d}`))
@@ -101,8 +107,15 @@ function startBackend() {
 function stopBackend() {
   if (!backendProc) return
   console.log('[backend] Stopping...')
-  backendProc.kill('SIGTERM')
+  const proc = backendProc
   backendProc = null
+  if (process.platform === 'win32' && proc.pid) {
+    try {
+      spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { stdio: 'ignore' })
+      return
+    } catch { }
+  }
+  try { proc.kill('SIGTERM') } catch { }
 }
 
 // ── Health polling ────────────────────────────────────────────────────────────
@@ -110,23 +123,34 @@ function stopBackend() {
 function waitForBackend(maxAttempts = 30, intervalMs = 1000) {
   return new Promise((resolve, reject) => {
     let attempts = 0
+    let settled = false
 
     const check = () => {
+      if (settled) return
       attempts++
       const req = http.get(`${BACKEND_URL}/api/health`, res => {
+        res.resume()
         if (res.statusCode === 200) {
-          console.log(`[backend] Healthy after ${attempts} attempts`)
-          resolve()
+          if (!settled) {
+            settled = true
+            console.log(`[backend] Healthy after ${attempts} attempts`)
+            resolve()
+          }
         } else {
           retry()
         }
       })
-      req.on('error', retry)
-      req.setTimeout(800, () => { req.destroy(); retry() })
+      req.on('error', () => { if (!settled) retry() })
+      req.setTimeout(800, () => {
+        req.destroy()
+        if (!settled) retry()
+      })
     }
 
     const retry = () => {
+      if (settled) return
       if (attempts >= maxAttempts) {
+        settled = true
         reject(new Error(`Backend did not start after ${maxAttempts} attempts`))
         return
       }
@@ -141,9 +165,9 @@ function waitForBackend(maxAttempts = 30, intervalMs = 1000) {
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width:  1400,
+    width: 1400,
     height: 900,
-    minWidth:  900,
+    minWidth: 900,
     minHeight: 600,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     backgroundColor: '#0d1117',
@@ -266,7 +290,7 @@ function buildMenu() {
                       try {
                         const content = fs.readFileSync(abs, 'utf-8')
                         importedFiles.push({ filename: rel, content })
-                      } catch {}  // skip binary files
+                      } catch { }  // skip binary files
                     }
                   }
                 }
@@ -342,9 +366,9 @@ function buildMenu() {
         { role: 'undo', accelerator: 'CmdOrCtrl+Z' },
         { role: 'redo', accelerator: 'CmdOrCtrl+Y' },
         { type: 'separator' },
-        { role: 'cut',       accelerator: 'CmdOrCtrl+X' },
-        { role: 'copy',      accelerator: 'CmdOrCtrl+C' },
-        { role: 'paste',     accelerator: 'CmdOrCtrl+V' },
+        { role: 'cut', accelerator: 'CmdOrCtrl+X' },
+        { role: 'copy', accelerator: 'CmdOrCtrl+C' },
+        { role: 'paste', accelerator: 'CmdOrCtrl+V' },
         { role: 'selectAll', accelerator: 'CmdOrCtrl+A' },
         { type: 'separator' },
         {
@@ -380,8 +404,8 @@ function buildMenu() {
           click: () => { mainWindow?.webContents.send('menu:toggle-chat') }
         },
         { type: 'separator' },
-        { role: 'zoomIn',    accelerator: 'CmdOrCtrl+=' },
-        { role: 'zoomOut',   accelerator: 'CmdOrCtrl+-' },
+        { role: 'zoomIn', accelerator: 'CmdOrCtrl+=' },
+        { role: 'zoomOut', accelerator: 'CmdOrCtrl+-' },
         { role: 'resetZoom', accelerator: 'CmdOrCtrl+0' },
         { type: 'separator' },
         { role: 'togglefullscreen', accelerator: 'F11' },
@@ -438,7 +462,7 @@ function buildMenu() {
           label: 'About Yantrik',
           click: () => {
             let version = '1.0.0'
-            try { version = require('../package.json').version } catch {}
+            try { version = require('../package.json').version } catch { }
             dialog.showMessageBox(mainWindow, {
               type: 'info',
               title: 'About Yantrik',
@@ -563,6 +587,95 @@ ipcMain.on('pty:kill', (event, { projectId }) => {
   }
 })
 
+// Execute a single agent command inside the project's local directory using node-pty
+ipcMain.handle('pty:exec', (event, { execId, projectId, projectName, command, workingDirectory, timeoutSeconds }) => {
+  return new Promise((resolve) => {
+    const baseDir = projectName ? fileSync.getProjectDir(projectName) : app.getPath('home')
+    let cwd = baseDir
+    if (workingDirectory && String(workingDirectory).trim()) {
+      const candidate = path.resolve(baseDir, String(workingDirectory))
+      if (!candidate.startsWith(baseDir + path.sep) && candidate !== baseDir) {
+        resolve({ exit_code: 1, stdout: '', stderr: 'Working directory escapes project workspace', timed_out: false })
+        return
+      }
+      cwd = candidate
+    }
+    fs.mkdirSync(cwd, { recursive: true })
+
+    const isWin = process.platform === 'win32'
+    const shell = isWin ? 'powershell.exe' : (process.env.SHELL || 'bash')
+    const args = isWin ? ['-NoProfile', '-Command', String(command)] : ['-lc', String(command)]
+
+    let stdout = ''
+    let timedOut = false
+    let settled = false
+
+    const finish = (exitCode, extraErr = '') => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      delete agentPtyProcs[execId]
+      resolve({
+        exit_code: typeof exitCode === 'number' ? exitCode : 1,
+        stdout: stdout.slice(-12000),
+        stderr: extraErr,
+        timed_out: timedOut,
+      })
+    }
+
+    try {
+      const safeEnv = { ...process.env, TERM: 'xterm-256color' }
+      delete safeEnv.JWT_SECRET
+      delete safeEnv.ENCRYPTION_SECRET
+      delete safeEnv.SUPABASE_SERVICE_KEY
+
+      const p = pty.spawn(shell, args, {
+        name: 'xterm-256color',
+        cols: 100,
+        rows: 30,
+        cwd,
+        env: safeEnv,
+      })
+      agentPtyProcs[execId] = p
+
+      if (mainWindow && !mainWindow.isDestroyed() && projectId) {
+        mainWindow.webContents.send(`pty:data:${projectId}`, `\r\n\x1b[36m[agent]$ ${command}\x1b[0m\r\n`)
+      }
+
+      p.onData(data => {
+        stdout = (stdout + data).slice(-16000)
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('pty:exec-chunk', { execId, chunk: data })
+          if (projectId) {
+            mainWindow.webContents.send(`pty:data:${projectId}`, data)
+          }
+        }
+      })
+
+      p.onExit(({ exitCode }) => {
+        finish(exitCode)
+      })
+
+      const ms = Math.max(5000, (Number(timeoutSeconds) || 25) * 1000)
+      var timer = setTimeout(() => {
+        timedOut = true
+        try { p.kill() } catch { }
+        finish(124, `Command timed out after ${Math.round(ms / 1000)}s`)
+      }, ms)
+    } catch (err) {
+      finish(1, err.message || 'Failed to spawn desktop PTY command')
+    }
+  })
+})
+
+ipcMain.on('pty:cancel-exec', (event, { execId }) => {
+  const proc = agentPtyProcs[execId]
+  if (proc) {
+    try { proc.kill() } catch { }
+    delete agentPtyProcs[execId]
+  }
+})
+
 // ── File write IPC (for ZIP export etc.) ──────────────────────────────────────
 
 ipcMain.handle('file:write-raw', (event, { filePath, buffer }) => {
@@ -598,9 +711,13 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', () => {
   // Kill all PTYs
   for (const [id, proc] of Object.entries(ptyProcesses)) {
-    try { proc.kill() } catch {}
+    try { proc.kill() } catch { }
   }
   ptyProcesses = {}
+  for (const [id, proc] of Object.entries(agentPtyProcs)) {
+    try { proc.kill() } catch { }
+  }
+  agentPtyProcs = {}
 
   stopBackend()
 

@@ -12,6 +12,8 @@ Always safe to re-run — every operation is idempotent.
 import sqlite3, secrets, string, os, sys
 
 DB_PATH = os.getenv("DB_PATH", "hive.db")
+if os.path.dirname(DB_PATH):
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
 
 db = sqlite3.connect(DB_PATH)
 db.row_factory = sqlite3.Row
@@ -242,6 +244,11 @@ col_migrations = [
     ("ALTER TABLE projects ADD COLUMN tags TEXT DEFAULT ''",              "projects.tags"),
     ("ALTER TABLE projects ADD COLUMN viewer_count INTEGER DEFAULT 0",    "projects.viewer_count"),
     ("ALTER TABLE project_members ADD COLUMN role TEXT DEFAULT 'member'", "project_members.role"),
+    ("ALTER TABLE agent_jobs ADD COLUMN mode TEXT DEFAULT 'agent'",       "agent_jobs.mode"),
+    ("ALTER TABLE agent_jobs ADD COLUMN state_json TEXT",                 "agent_jobs.state_json"),
+    ("ALTER TABLE agent_jobs ADD COLUMN error_message TEXT",              "agent_jobs.error_message"),
+    ("ALTER TABLE agent_jobs ADD COLUMN cancelled INTEGER DEFAULT 0",     "agent_jobs.cancelled"),
+    ("ALTER TABLE pending_diffs ADD COLUMN applied_live INTEGER DEFAULT 0", "pending_diffs.applied_live"),
 ]
 
 for sql, label in col_migrations:
@@ -274,6 +281,12 @@ table_migrations = [
         organizer_id TEXT NOT NULL, max_teams INTEGER DEFAULT 10,
         max_per_team INTEGER DEFAULT 4, start_time TIMESTAMP, end_time TIMESTAMP,
         status TEXT DEFAULT 'upcoming', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"""),
+    ("agent_approvals", """CREATE TABLE IF NOT EXISTS agent_approvals (
+        id TEXT PRIMARY KEY, job_id TEXT NOT NULL, project_id TEXT NOT NULL,
+        user_id TEXT NOT NULL, action_type TEXT NOT NULL, tool_name TEXT NOT NULL,
+        arguments_json TEXT NOT NULL, reason TEXT NOT NULL, risk_level TEXT DEFAULT 'high',
+        status TEXT DEFAULT 'pending', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        resolved_at TIMESTAMP)"""),
     ("hackathon_teams", """CREATE TABLE IF NOT EXISTS hackathon_teams (
         id TEXT PRIMARY KEY, hackathon_id TEXT NOT NULL, name TEXT NOT NULL,
         leader_id TEXT NOT NULL, project_id TEXT,

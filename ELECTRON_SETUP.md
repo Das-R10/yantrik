@@ -48,8 +48,7 @@ npm install
 #   node-pty (runtime dep for PTY)
 ```
 
-> **Windows note**: `node-pty` needs the Visual Studio Build Tools and Python 2.7 for native compilation.
-> Run `npm install --global windows-build-tools` first, or install VS Build Tools manually.
+> **Windows note**: `node-pty` needs Visual Studio Build Tools (Desktop development with C++ workload) and Python 3.x for native compilation if a prebuilt binary is not available.
 
 ---
 
@@ -212,7 +211,7 @@ window.electronAPI.platform   // 'win32' | 'darwin' | 'linux'
 ## Troubleshooting
 
 **`node-pty` build errors on Windows**
-Run `npm install --global windows-build-tools` with admin privileges, then `npm install` again.
+Install Visual Studio Build Tools with the "Desktop development with C++" workload and Python 3.x, then run `npm install` again.
 
 **Backend doesn't start**
 Check the Electron DevTools console (View → Toggle Developer Tools). The backend stdout/stderr is printed there prefixed with `[backend]`.

@@ -37,13 +37,13 @@ const DEBOUNCE_MS = 300
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function sanitiseName(name) {
-  return name
-    .replace(/[<>:"\\|?*\x00-\x1f]/g, '_')
+  const cleaned = String(name || '')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
     .replace(/\s+/g, '_')
     .replace(/_{2,}/g, '_')
-    .replace(/^_+|_+$/g, '')
+    .replace(/^[._]+|[._]+$/g, '')
     .slice(0, 64)
-    || 'project'
+  return cleaned || 'project'
 }
 
 function getProjectDir(projectName) {
